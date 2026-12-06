@@ -580,7 +580,9 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   unit test existing does **not** make the e2e test redundant. The authoritative rule for choosing a
   layer — the **mutation check**, the two removal situations, and "a flaky e2e is evidence" — is
   **Choosing the test layer** in `docs/agents/testing.md`, whose glossary also owns the term
-  _mutation check_. Do not redefine those terms here.
+  _mutation check_. Do not redefine those terms here. Layer ownership, user-visible assertions and
+  boundary/arrange markers are defined in `docs/agents/testing.md` and decided in ADR-0043; this
+  section does not redefine them either.
 
 ## Repo conventions
 

@@ -136,6 +136,7 @@ test.describe('status bar contrast', () => {
   test('the saved label is readable and its ✓ indicator is visible', async () => {
     const { page } = handle
     await waitForAppReady(page)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setJustSaved(true))
 
     const label = await measureContrast(page, '[data-testid="status-saved"]')
@@ -158,6 +159,7 @@ test.describe('status bar contrast', () => {
     // (C32 U7). What this spec locks is the COLOUR the engine resolves for that border: the
     // warning token, as an indicator, must clear 3:1 against the status-bar surface, in BOTH
     // themes (the token value differs per theme).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => (window as any).__uiStore.getState().setTheme(t), theme)
       await expect

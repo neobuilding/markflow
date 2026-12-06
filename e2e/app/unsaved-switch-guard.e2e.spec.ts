@@ -62,13 +62,14 @@ test.describe('unsaved-switch guard chain (D23)', () => {
     await openWorkspace(page)
 
     const alpha = await importFile(page, 'alpha.md', '# Alpha\n\nbody alpha\n')
-    const beta = await importFile(page, 'beta.md', '# Beta\n\nbody beta\n')
+    await importFile(page, 'beta.md', '# Beta\n\nbody beta\n')
 
     // Open Alpha as a tab, switch to edit mode, and type an unsaved edit.
     await page.evaluate((id) => {
       const w = window as any
       const tabId = w.__tabs.getState().openTab(id, { title: 'alpha.md', editable: true })
       w.__tabs.getState().activateTab(tabId)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setViewMode('edit')
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, alpha)
@@ -77,6 +78,7 @@ test.describe('unsaved-switch guard chain (D23)', () => {
     await page.keyboard.type('unsaved tail')
     await page.waitForFunction(() => (window as any).__uiStore.getState().dirty === true)
 
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 0 })
 
     // Quick Open (Ctrl/Cmd+Shift+K) and pick the OTHER document — a plain tab switch.
@@ -86,16 +88,11 @@ test.describe('unsaved-switch guard chain (D23)', () => {
     await paletteInput.pressSequentially('beta')
     await page.getByTestId('search-result').filter({ hasText: 'Beta' }).first().click()
 
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId))
-      .toBe(beta)
-    // No prompt, and the outgoing tab's draft is still registered.
+    await expect(page.locator('.cm-content')).toContainText('Beta')
+    // No prompt, and the outgoing tab's draft is still there when the user switches back.
     const calls = await getConfirmCalls(handle)
     expect(calls.filter((c) => c.message?.includes('unsaved'))).toHaveLength(0)
-    const kept = await page.evaluate(
-      (id) => (window as any).__uiStore.getState().unsavedBuffers[id]?.content ?? '',
-      alpha,
-    )
-    expect(kept).toContain('unsaved tail')
+    await page.getByTestId('doc-item').filter({ hasText: 'Alpha' }).click()
+    await expect(page.locator('.cm-content')).toContainText('unsaved tail')
   })
 })

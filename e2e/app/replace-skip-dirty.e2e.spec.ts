@@ -57,8 +57,11 @@ test.describe('replace skips unsaved buffers and says so (D28)', () => {
     // in `unsavedBuffers` (which is what the replace plan refuses to write over).
     await page.evaluate((id) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(id)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setEditable(true)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setViewMode('edit')
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, note)

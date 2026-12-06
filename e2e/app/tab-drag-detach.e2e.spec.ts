@@ -5,6 +5,20 @@ import { mkTempDir } from '../helpers/temp'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
+/**
+ * The window that received the detached tab.
+ *
+ * A detach MOVES one tab into a new BrowserWindow, but the SOURCE window can still hold a
+ * tab (the one that was not detached). "The window that shows exactly one tab" would
+ * therefore happily pick the source window, and every assertion made against it would pass
+ * while proving nothing about the handoff. Select by window identity instead.
+ */
+function detachedWindow(handle: AppHandle): Page {
+  const other = handle.electronApp.windows().find((page) => page !== handle.page)
+  if (!other) throw new Error('the detached window did not open')
+  return other
+}
+
 // ADR-0040: a real detached tab must create a NEW BrowserWindow that shows the
 // handed-off document. The handoff payload/ACK sequencing is unit-tested; this spec
 // only proves the OS-level drag → new window path is wired end to end.
@@ -34,6 +48,7 @@ test.describe('tab drag detach', () => {
     )
   })
 
+  // e2e-arrange-hook: teardown closes extra test windows
   test.afterEach(async () => {
     for (const extra of handle.electronApp.windows().slice(1)) await extra.close()
   })
@@ -57,51 +72,15 @@ test.describe('tab drag detach', () => {
     await tab.dispatchEvent('dragend', { dataTransfer })
     const second = await opened
     await waitForAppReady(second)
-    const root = (await handle.page.evaluate(async () =>
-      window.api.documents.getWorkspaceRoot(),
-    )) as string
-    await expect
-      .poll(async () => {
-        for (const page of handle.electronApp.windows()) {
-          if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) return 1
-        }
-        return 0
-      })
-      .toBe(1)
-    let destination: Page | undefined
-    for (const page of handle.electronApp.windows()) {
-      if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) {
-        destination = page
-        break
-      }
-    }
-    const state = await destination!.evaluate(async () => {
-      const docs = await window.api.documents.list()
-      const w = window as any
-      return {
-        docs: docs.map((doc) => doc.filePath),
-        root: await window.api.documents.getWorkspaceRoot(),
-        uiRoot: w.__uiStore.getState().workspaceRoot,
-        activeDocumentId: w.__uiStore.getState().activeDocumentId,
-        tabDocumentId: w.__tabs.getState().tabs[0]?.documentId,
-      }
-    })
-    const normalized = (value: string | null) => value?.replace(/\\/g, '/') ?? null
-    expect(state.docs.some((path) => normalized(path) === normalized(join(scratch, 'a.md')))).toBe(
-      true,
-    )
-    expect(state.activeDocumentId).toBe(state.tabDocumentId)
-    expect(normalized(state.root)).toBe(normalized(root))
-    // The renderer's workspaceRoot mirror is synced asynchronously from main.
-    await expect
-      .poll(async () =>
-        normalized(
-          await destination!.evaluate(() => (window as any).__uiStore.getState().workspaceRoot),
-        ),
-      )
-      .toBe(normalized(root))
+    const destination = detachedWindow(handle)
+    await expect(destination.getByTestId('tab-bar').getByRole('tab')).toHaveCount(1)
+    await expect(destination.getByTestId('tab-bar').getByRole('tab').first()).toHaveText('a')
+    await expect(destination.getByTestId('current-folder-bar')).toContainText(basename(scratch))
+    // The renderer's workspace is visible in the detached window's file tree.
+    await expect(
+      destination.getByTestId('doc-item').filter({ hasText: 'a.md' }).first(),
+    ).toBeVisible()
   })
-
   test('detaching a dirty tab carries its draft into the new window', async () => {
     await handle.page.evaluate(async () => {
       const docs = await window.api.documents.list()
@@ -109,7 +88,9 @@ test.describe('tab drag detach', () => {
       w.__tabs.getState().reset()
       const id = w.__tabs.getState().openTab(docs[0].id, { title: docs[0].title })
       w.__tabs.getState().activateTab(id)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().reportUnsavedBuffer(docs[0].id, '# Dirty A\n', 'dirty.md')
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setDirty(true)
     })
     const opened = handle.electronApp.waitForEvent('window')
@@ -119,33 +100,10 @@ test.describe('tab drag detach', () => {
       .click({ button: 'right' })
     await handle.page.getByTestId('tab-menu-detach').click()
     await waitForAppReady(await opened)
-    await expect
-      .poll(async () => {
-        for (const page of handle.electronApp.windows()) {
-          if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) return 1
-        }
-        return 0
-      })
-      .toBe(1)
-    let destination: Page | undefined
-    for (const page of handle.electronApp.windows()) {
-      if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) {
-        destination = page
-        break
-      }
-    }
-    const state = await destination!.evaluate(() => {
-      const w = window as any
-      const docId = w.__tabs.getState().tabs[0]?.documentId
-      return {
-        docId,
-        draft: docId ? w.__uiStore.getState().unsavedBuffers[docId] : undefined,
-        dirty: w.__uiStore.getState().dirty,
-      }
-    })
-    expect(state.draft?.content).toBe('# Dirty A\n')
-    expect(state.draft?.title).toBe('dirty.md')
-    expect(state.dirty).toBe(true)
+    const destination = detachedWindow(handle)
+    await expect(destination.getByTestId('status-unsaved')).toBeVisible()
+    await expect(destination.locator('.cm-content')).toContainText('Dirty A')
+    await expect(destination.getByTestId('tab-bar').getByRole('tab')).toContainText('dirty.md')
   })
 
   test('detaching a non-active tab from a multi-tab window carries its document and workspace', async () => {
@@ -171,37 +129,20 @@ test.describe('tab drag detach', () => {
       .click({ button: 'right' })
     await handle.page.getByTestId('tab-menu-detach').click()
     await waitForAppReady(await opened)
-    await expect
-      .poll(async () => {
-        for (const page of handle.electronApp.windows()) {
-          if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) return 1
-        }
-        return 0
-      })
-      .toBe(1)
-    let destination: Page | undefined
-    for (const page of handle.electronApp.windows()) {
-      if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) {
-        destination = page
-        break
-      }
-    }
-    const state = await destination!.evaluate(async () => {
-      const docs = await window.api.documents.list()
-      const w = window as any
-      return {
-        paths: docs.map((doc) => doc.filePath),
-        root: await window.api.documents.getWorkspaceRoot(),
-        uiRoot: w.__uiStore.getState().workspaceRoot,
-        activeDocumentId: w.__uiStore.getState().activeDocumentId,
-        tabDocumentId: w.__tabs.getState().tabs[0]?.documentId,
-      }
-    })
-    const normalized = (value: string | null) => value?.replace(/\\/g, '/') ?? null
-    expect(state.paths.some((path) => normalized(path) === normalized(bPath))).toBe(true)
-    expect(state.activeDocumentId).toBe(state.tabDocumentId)
-    expect(normalized(state.root)).toBe(normalized(scratch))
-    expect(normalized(state.uiRoot)).toBe(normalized(scratch))
+    const destination = detachedWindow(handle)
+    await expect(destination.getByTestId('tab-bar').getByRole('tab')).toHaveCount(1)
+    // The RIGHT-CLICKED tab is the one that travels, not the tab that happened to be active:
+    // the source window still shows 'a', the new window must show 'b'.
+    await expect(destination.getByTestId('tab-bar').getByRole('tab').first()).toHaveText('b')
+    // The handed-off document is the ACTIVE document of the new window.
+    await expect(
+      destination.getByTestId('tab-bar').locator('[role="tab"][aria-selected="true"]'),
+    ).toHaveCount(1)
+    await expect(destination.getByTestId('current-folder-bar')).toContainText(basename(scratch))
+    await expect(destination.getByTestId('doc-item').filter({ hasText: 'b.md' })).toBeVisible()
+    // The source window kept the tab that was NOT detached.
+    await expect(handle.page.getByTestId('tab-bar').getByRole('tab')).toHaveCount(1)
+    await expect(handle.page.getByTestId('tab-bar').getByRole('tab').first()).toHaveText('a')
   })
 
   test('detaching a tab opens a new window showing that document', async () => {
@@ -227,46 +168,16 @@ test.describe('tab drag detach', () => {
     await waitForAppReady(second)
     await expect.poll(() => handle.electronApp.windows().length).toBe(windowsBefore + 1)
     // The new renderer consumes take-handoff at startup and mounts a tab for it.
-    // waitForEvent('window') can resolve before the renderer boots; find the page
-    // that actually shows the tab bar among all app windows.
-    await expect
-      .poll(async () => {
-        for (const page of handle.electronApp.windows()) {
-          if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) return 1
-        }
-        return 0
-      })
-      .toBe(1)
-
+    // waitForEvent('window') can resolve before the renderer boots, so the tab-count
+    // assertion below retries until the handoff has been consumed.
+    //
     // The destination must show the re-imported document AND be rooted at the file's folder.
     // A window with an empty tab strip / empty workspace silently satisfies the old assertion.
-    let destinationPage: Page | undefined
-    for (const page of handle.electronApp.windows()) {
-      if ((await page.locator('[data-testid="tab-bar"] [role="tab"]').count()) === 1) {
-        destinationPage = page
-        break
-      }
-    }
-    expect(destinationPage).toBeTruthy()
-    const state = await destinationPage!.evaluate(async () => {
-      const docs = await window.api.documents.list()
-      const root = await window.api.documents.getWorkspaceRoot()
-      const w = window as any
-      return {
-        docs: docs.map((doc) => ({ id: doc.id, filePath: doc.filePath })),
-        root,
-        uiRoot: w.__uiStore.getState().workspaceRoot,
-        activeDocumentId: w.__uiStore.getState().activeDocumentId,
-        tabDocumentId: w.__tabs.getState().tabs[0]?.documentId,
-      }
-    })
-    const normalized = (value: string | null) => value?.replace(/\\/g, '/') ?? null
-    expect(
-      state.docs.some((doc) => normalized(doc.filePath) === normalized(join(scratch, 'a.md'))),
-    ).toBe(true)
-    expect(state.activeDocumentId).toBe(state.tabDocumentId)
-    expect(normalized(state.root)).toBe(normalized(scratch))
-    expect(normalized(state.uiRoot)).toBe(normalized(scratch))
+    const destinationPage = detachedWindow(handle)
+    await expect(destinationPage.getByTestId('tab-bar').getByRole('tab')).toHaveCount(1)
+    await expect(destinationPage.getByTestId('tab-bar').getByRole('tab').first()).toHaveText('a')
+    await expect(destinationPage.getByTestId('current-folder-bar')).toContainText(basename(scratch))
+    await expect(destinationPage.getByTestId('doc-item').filter({ hasText: 'a.md' })).toBeVisible()
   })
 
   // Requirement-driven, black-box case: a detach must reopen the SOURCE workspace, not merely
@@ -308,7 +219,7 @@ test.describe('tab drag detach', () => {
         return 0
       })
       .toBe(1)
-    const destination = handle.electronApp.windows().find((page) => page !== handle.page) as Page
+    const destination = detachedWindow(handle)
 
     await expect(destination.getByTestId('current-folder-bar')).toContainText(basename(scratch))
     await expect(destination.getByTestId('doc-item').filter({ hasText: 'a' })).toBeVisible()
@@ -365,7 +276,7 @@ test.describe('tab drag detach', () => {
           return 0
         })
         .toBe(1)
-      const destination = handle.electronApp.windows().find((page) => page !== handle.page) as Page
+      const destination = detachedWindow(handle)
 
       await expect(destination.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
       await expect(

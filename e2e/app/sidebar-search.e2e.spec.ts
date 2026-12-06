@@ -43,6 +43,7 @@ test.describe('sidebar Search view (ADR-0023)', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)

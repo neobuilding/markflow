@@ -45,6 +45,7 @@ test.describe('preload bridge contract — clipboard handlers', () => {
       bytes.forEach((b) => {
         bin += String.fromCharCode(b)
       })
+      // e2e-act-exception: system-clipboard: an arbitrary system-clipboard payload has no UI path
       await window.api.clipboard.writeImage(`data:image/png;base64,${btoa(bin)}`)
     }, PNG_HEX)
     await expect
@@ -65,6 +66,7 @@ test.describe('preload bridge contract — clipboard handlers', () => {
         const blob = (await item.getType('text/html')) as Blob
         return await blob.text()
       })
+    // e2e-act-exception: system-clipboard: an arbitrary system-clipboard payload has no UI path
     await page.evaluate(async () => {
       await window.api.clipboard.writeSvg('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>')
     })

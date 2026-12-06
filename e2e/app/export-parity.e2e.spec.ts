@@ -115,6 +115,7 @@ test.describe('export parity', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -174,12 +175,14 @@ test.describe('export parity', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
 
     // Switch the app to dark; the export dialog's default theme is "current", so the exported
     // document is the dark variant too.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => {
       ;(window as any).__uiStore.getState().setTheme('dark')
     })

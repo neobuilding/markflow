@@ -176,6 +176,7 @@ test.describe('focus visibility', () => {
       'light',
     )
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     await expect
       .poll(async () => page.evaluate(() => document.documentElement.classList.contains('dark')))

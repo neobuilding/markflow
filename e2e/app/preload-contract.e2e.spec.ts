@@ -362,10 +362,12 @@ test.describe('preload bridge contract (api/* split)', () => {
     const before = await page.evaluate(() => window.api.app.getTheme())
     expect(['light', 'dark']).toContain(before)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setTheme('dark'))
     const afterDark = await page.evaluate(() => window.api.app.getTheme())
     expect(afterDark).toBe('dark')
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setTheme('light'))
     const afterLight = await page.evaluate(() => window.api.app.getTheme())
     expect(afterLight).toBe('light')

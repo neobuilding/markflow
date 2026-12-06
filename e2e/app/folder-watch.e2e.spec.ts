@@ -63,6 +63,7 @@ test.describe('folder-watch refresh (chokidar → sidebar)', () => {
       const imported = await (window as any).api.documents.importMany(markdownFiles)
       const ui = (window as any).__uiStore.getState()
       ui.setWorkspaceRoot(f)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (imported.length > 0) ui.setActiveDocumentId(imported[0].id)
       return imported.length > 0 ? imported[0].id : null
     }, folder)
@@ -140,6 +141,7 @@ test.describe('folder-watch refresh (chokidar → sidebar)', () => {
     // close the workspace (which tears down the watcher and cancels pending
     // broadcasts). The app must remain responsive no crash, no stuck UI
     writeFileSync(join(scratch, 'pending.md'), '# Pending\n\nbody', 'utf-8')
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().closeWorkspace())
     // The editor unmounts and the welcome state returns.
     await expect(page.getByText(/no folder open|no document selected/i).first()).toBeVisible()

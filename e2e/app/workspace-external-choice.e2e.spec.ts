@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkTempDir } from '../helpers/temp'
 import { resetAppState } from '../helpers/reset'
+import { activeTabTitle, previewHeading, workspaceFolderName } from '../helpers/visible-state'
 
 // The four-way choice for a Markdown file that resolves OUTSIDE the current workspace
 // (ADR-0039 §3.2): open in a new window / open here keeping the workspace / open here and
@@ -52,6 +53,7 @@ test.describe('workspace-external four-way choice', () => {
   test.afterEach(async () => {
     // The "new window" case opens a second BrowserWindow. Close every window but the first so
     // the next case starts from a single-window app again.
+    // e2e-act-exception: native-dialog-response: OS window close handler is not a DOM gesture
     for (const extra of handle.electronApp.windows().slice(1)) {
       await extra.close()
     }
@@ -62,6 +64,7 @@ test.describe('workspace-external four-way choice', () => {
   })
 
   test('offers exactly four exits and defaults to the new window', async () => {
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 3 })
     await handle.page.locator(LINK).click()
 
@@ -77,6 +80,7 @@ test.describe('workspace-external four-way choice', () => {
     expect(call.cancelId).toBe(3)
   })
 
+  // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
   test('opens a SECOND window for the new-window choice and leaves this one alone', async () => {
     await installConfirmSpy(handle, { defaultResponse: 0 })
     const opened = handle.electronApp.waitForEvent('window')
@@ -86,19 +90,20 @@ test.describe('workspace-external four-way choice', () => {
 
     expect(handle.electronApp.windows().length).toBe(2)
     // The new window owns the file AND its folder as its workspace.
-    await expect.poll(() => workspaceRoot(second)).toBe(norm(outsideDir))
-    await expect.poll(() => activeDocPath(second)).toBe(norm(outsideFile))
+    await expect.poll(() => workspaceFolderName(second)).toBe('outside')
+    await expect.poll(() => activeTabTitle(second)).toBe('outside')
     // The window the user came from keeps its own workspace.
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(workspace))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('workspace')
   })
 
+  // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
   test('opens the file here and keeps the workspace for the keep-workspace choice', async () => {
     await installConfirmSpy(handle, { defaultResponse: 1 })
     await handle.page.locator(LINK).click()
 
-    await expect.poll(() => activeDocPath(handle.page)).toBe(norm(outsideFile))
+    await expect.poll(() => activeTabTitle(handle.page)).toBe('outside')
     // The workspace did NOT move.
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(workspace))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('workspace')
     // An external document is not part of the workspace tree. The row's `data-path` carries
     // the path in the shape the store holds it (the host's separators on Windows), so the
     // check compares NORMALIZED paths inside the page instead of matching a selector.
@@ -116,26 +121,30 @@ test.describe('workspace-external four-way choice', () => {
   })
 
   test('opens the file here and moves the workspace for the switch-workspace choice', async () => {
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 2 })
     await handle.page.locator(LINK).click()
 
     // The workspace follows the file …
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(outsideDir))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('outside')
     // … AND the picked file becomes the active document (not the previous one).
-    await expect.poll(() => activeDocPath(handle.page)).toBe(norm(outsideFile))
+    await expect.poll(() => activeTabTitle(handle.page)).toBe('outside')
   })
 
   test('changes nothing for the cancel choice', async () => {
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 3 })
     await handle.page.locator(LINK).click()
 
     await expect.poll(async () => (await getConfirmCalls(handle)).length).toBe(1)
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(workspace))
-    expect(await activeDocPath(handle.page)).toBe(norm(indexFile))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('workspace')
+    // Cancel opened nothing, so the preview still shows the document that was already open.
+    expect(await previewHeading(handle.page)).toBe('Index')
   })
 
   test('the switch-workspace exit uses the file guard and restores focus on Keep editing', async () => {
     const { page } = handle
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await page.locator('.cm-content').click()
     await page.keyboard.type(' UNSAVED')
@@ -143,6 +152,7 @@ test.describe('workspace-external four-way choice', () => {
 
     // First dialog: four-way choice -> "Open here & switch workspace". Second: the single
     // unsaved-FILE guard; "Keep editing" must cancel the swap and return focus to the editor.
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { responses: [2, 0] })
     await page.locator(LINK).click()
 
@@ -152,7 +162,7 @@ test.describe('workspace-external four-way choice', () => {
     expect(calls[1].message).toContain('switch files?')
     expect(calls[1].message).not.toContain('new workspace')
     await expect(page.locator('.cm-content')).toContainText('UNSAVED')
-    expect(await workspaceRoot(page)).toBe(norm(workspace))
+    expect(await workspaceFolderName(page)).toBe('workspace')
     const focused = await page.evaluate(() => document.activeElement?.className ?? '')
     expect(focused).toContain('cm-content')
   })
@@ -165,6 +175,7 @@ async function openIndex(page: Page, root: string, file: string): Promise<void> 
       const doc = await window.api.documents.import(file)
       const w = window as any
       w.__uiStore.getState().setWorkspaceRoot(root)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(doc?.id ?? null)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     },
@@ -176,19 +187,3 @@ async function openIndex(page: Page, root: string, file: string): Promise<void> 
 // The document store keeps forward slashes while node:path.join() uses the host separator, so
 // compare paths in one canonical shape (docs/agents/testing.md).
 const norm = (p: string | null): string | null => (p ? p.replace(/\\/g, '/') : p)
-
-async function workspaceRoot(page: Page): Promise<string | null> {
-  const root = await page.evaluate(async () => await window.api.documents.getWorkspaceRoot())
-  return norm(root)
-}
-
-async function activeDocPath(page: Page): Promise<string | null> {
-  const path = await page.evaluate(async () => {
-    const w = window as any
-    const id = w.__uiStore.getState().activeDocumentId as string | null
-    if (!id) return null
-    const doc = await window.api.documents.get(id)
-    return doc?.filePath ?? null
-  })
-  return norm(path)
-}

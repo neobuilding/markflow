@@ -179,8 +179,9 @@ cases each layer holds.
 Ask what a case actually verifies before asking whether a unit test could go red for
 the same bug. A stub can supply the asserted value (an OS colour preference, a mocked
 clipboard) but cannot prove the real path reached the code; that is why ADR-0033 lists
-both Unit locks and E2E locks, and why "one mutation cannot speak for two behaviours".
-A feature having unit coverage therefore does not settle where its e2e case belongs.
+two independent groups of behaviours, each with its own Unit lock and E2E lock, and why
+"one mutation cannot speak for two behaviours". A feature having unit coverage therefore
+does not settle where its e2e case belongs.
 
 When an e2e case is a candidate for removal, decide which situation applies:
 
@@ -229,6 +230,66 @@ of: a failing case skips the rest of its group, and CI's `retries: 1` re-runs th
 `beforeAll` (verified: hooks stay paired, no leaked process). Verify groups with `--retries=0`
 first. Cross-file parallelism is unaffected — a full `--project=e2e-app` run with the default
 worker pool passes with the merged and unmerged specs interleaved.
+
+## User-visible assertions and layer ownership
+
+ADR-0043 owns this decision; this section is the working rule and the glossary owns the terms.
+
+**arrange / act / assert.** An internal hook may prepare a deterministic fixture, marked on the line
+above the call with `// e2e-arrange-hook: <reason>`; its value never enters an `expect`. When a real
+UI path exists, ACT is the real gesture (click, type, menu, shortcut, file tree). When no path exists
+or the call itself is the boundary, ACT is marked `// e2e-act-exception: <CATEGORY>: <reason>`; the
+seven allowed categories and their required low-level locks are in ADR-0043 and the executable
+`ACT_EXCEPTION_CATEGORIES` in `e2e/guards/boundary-categories.ts`. An assertion is either
+user-visible or a per-finding approved boundary; a category alone never opens a file-wide
+exemption. `APPROVED_FINDINGS` is the single source of approvals (file + test title + qualified
+target + owner + review condition), and a stale approval is an offender once the full scan is on.
+
+**How the scanner follows a value.** `e2e/guards/e2e-observable-assertions.ts` decides whether an
+`expect` argument reaches an implementation-shaped read. It follows the value transitively, and three
+rules make that follow sound; each has a fixture in `e2e-observable-assertions.test.ts` that goes red
+when the rule is reverted:
+
+- **A file-level helper belongs to every test.** A helper declared above or below the test blocks is
+  callable from all of them, so its body is expanded wherever it is called. Stopping at the test
+  boundary would hide the read behind a helper declared at the bottom of the file — a false green.
+- **A declaration inside another declaration belongs to that inner scope.** A `const` written inside a
+  callback cannot be referenced by an `expect` argument, and substituting it textually would overwrite
+  an unrelated parameter of the same name somewhere else in the file.
+- **An arrange step is not part of any asserted value.** A statement marked `// e2e-arrange-hook:` is
+  blanked before the value graph is built, so an arranging helper that touches the store or the bridge
+  does not turn every assertion that passes through it into an internal-state assertion. The marker is
+  the codebase's own way of saying "this is arrange", so the scanner honours it instead of guessing.
+
+**Default assertion shape.** Prefer accessible role/name/selected/checked, visible text, computed
+style and real OS/filesystem results. `data-testid` is for locators, not business assertions.
+Use Playwright web-first assertions (`expect(locator).toHaveText(...)`, auto-retrying); use
+`expect.poll` only for observable values a locator cannot express (computed style comparisons,
+clipboard/file/native-menu reads, cross-process state). Never wrap a DOM locator in `expect.poll`
+as a substitute for a real wait. Assert that the operation happened, not only that a bad state is
+absent. Keep test titles stable and in business language: approvals match by title, and a dynamic
+title is marked `needsReview` instead of being silently skipped.
+
+**A claim about timing needs a read that does not retry.** The auto-retrying assertions above are
+right for an end state, and wrong for a claim of the form "already at this instant": a 400 ms
+debounce would be waited out and the case would pass. When the case exists to catch a debounce or a
+race, read the value once and assert on the returned value (`expect(await locator.isVisible()).toBe(true)`,
+`expect(await locator.textContent()).toContain(...)`) — those calls do not retry. Say so in a comment
+next to the assertion, so the next reader does not "fix" it back into a retrying form.
+
+**Migration admission.** A batch is a closed loop: semantic matrix → old assertion → low-level
+lock → mutation red/green (or the "this scenario did not reach the failure path in that run"
+diagnosis) → new observable assertion → green spec → row status. No batch deletes an e2e assertion
+before its low-level lock exists and has evidence. Keep the higher-layer case when live behaviour
+still needs guarding; remove it only when it duplicates lower coverage, cannot be verified or
+guards behaviour that no longer exists. Never invent a replacement case just to keep a count.
+
+**Business combination matrix.** Enumerate requirement semantics (`pinned/preview`,
+`clean/dirty`, `Cancel/Discard`, …), not viewport/OS/language permutations, which belong to a
+named environment. Fields: `ID | requirement/risk | dimensions and values | scenario
+(arrange → act) | observable expectation | layer | type | environment_if_any | notes | evidence`.
+`layer` is `unit` / `component` / `integration` / `e2e`; `type` is `behaviour` / `contract guard`.
+The matrix is a design backlog, not a per-row e2e quota; record excluded combinations with reasons.
 
 ## Flaky e2e: retries, annotations and geometry assertions
 
@@ -526,8 +587,42 @@ environment.
 
 ## Glossary
 
-Test-infrastructure terms used above.
+Test-infrastructure terms used above. ADR-0043 is authoritative for the layer-ownership decision;
+this glossary is the single definition site for the terms it uses.
 
+- **user-visible assertion**: an assertion about an observable user or system result — accessible
+  role/name/selected/checked, visible text, computed style, native menu entry, native dialog
+  answer, clipboard content, real file, process exit. _Avoid_: store snapshot, injected probe.
+- **implementation-shaped assertion**: an assertion whose target is an internal implementation
+  value (`__uiStore.getState()`, `__tabs.getState()`, `window.api.*`, a helper that returns them),
+  whether read directly, through a variable or through a probe. _Avoid_: bare `getState()` as a
+  token; the qualified chain is what matters.
+- **layer ownership**: the assertion belongs at the lowest layer that can reliably fail and whose
+  seam is the real boundary of the risk; wiring, external systems, system boundaries, business
+  journeys, required environments and non-functional properties keep a higher lock. ADR-0033
+  describes two independent groups of behaviours with locks, not one rule with two locks.
+- **low-level lock**: the unit/component test that takes over a behaviour claim moved down from
+  e2e, with its own mutation record. _Avoid_: "unit coverage exists, so the e2e is redundant".
+- **migration map**: the per-row inventory of old assertion, new observable assertion, low-level
+  lock, mutation ID and status. _Avoid_: "we touched that spec".
+- **assertion boundary exception**: a non-DOM e2e assertion allowed only as a category plus a
+  per-finding approval in `e2e/guards/boundary-categories.ts`; the target is itself a system
+  boundary or a narrowly approved interface. Never a file-wide exemption.
+- **ACT exception**: an in-line, categorised call that triggers behaviour through a native
+  boundary because no UI path exists (or the call is the boundary itself). _Avoid_: marking an
+  internal hook that has a real UI path.
+- **arrange hook marker**: `// e2e-arrange-hook: <reason>` on an internal hook used only to prepare
+  a fixture. It is not a boundary exception, needs no five-field record and must never be asserted.
+- **business combination matrix**: semantic requirement dimensions with an arrange→act scenario
+  and an observable expectation per row; viewport/OS/language are named environments instead.
+- **component test**: a jsdom + React Testing Library test of rendering, interaction or ARIA. A
+  behaviour guard outside the 100% coverage gate, not a substitute for the gate.
+- **e2e test**: a Playwright test driving the real Electron app, asserting a user or system
+  boundary; the directory is the project ownership boundary (ADR-0034).
+- **black-box**: a test that knows only published inputs and observable outputs. E2e assertions
+  are black-box at their seam even when arrange uses white-box knowledge.
+- **test pyramid**: reach for the fastest layer whose seam can produce the asserted value, keeping
+  expensive layers thin. A guideline about feedback speed, not a quota per layer.
 - **contract guard**: a Vitest-collected `*.test.ts` that locks a repository convention — which
   project owns a spec, which invocations CI runs, which values a decision record froze — rather
   than application behaviour. _Avoid_: "unit test of the config", "policy script".

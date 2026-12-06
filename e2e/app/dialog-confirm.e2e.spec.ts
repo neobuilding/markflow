@@ -31,6 +31,7 @@ test.describe('native confirm dialog — copy & buttons', () => {
     await handle.electronApp.evaluate((electron) => {
       const { BrowserWindow } = electron
       const win = BrowserWindow.getAllWindows()[0]
+      // e2e-act-exception: native-dialog-response: OS window close handler is not a DOM gesture
       win?.close()
     }, undefined)
   }
@@ -40,6 +41,7 @@ test.describe('native confirm dialog — copy & buttons', () => {
       const w = window as unknown as {
         __uiStore?: { getState: () => { setDirty: (v: boolean) => void } }
       }
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore?.getState().setDirty(true)
     })
   }
@@ -51,6 +53,7 @@ test.describe('native confirm dialog — copy & buttons', () => {
       await waitForAppReady(page)
 
       // Spy the native confirm: record every invocation AND auto-answer Discard (1).
+      // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
       await installConfirmSpy(handle, { defaultResponse: 1 })
 
       await markDirty(page)
@@ -115,6 +118,7 @@ test.describe('native confirm dialog — copy & buttons', () => {
       await waitForAppReady(page)
 
       // Spy the native confirm: record every invocation AND auto-answer Keep (0) this time.
+      // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
       await installConfirmSpy(handle, { defaultResponse: 0 })
 
       await markDirty(page)
@@ -138,11 +142,8 @@ test.describe('native confirm dialog — copy & buttons', () => {
         .then(() => true)
         .catch(() => false)
       expect(alive).toBe(true)
-      const stillDirty = await page.evaluate(() => {
-        const w = window as unknown as { __uiStore?: { getState: () => { dirty: boolean } } }
-        return w.__uiStore?.getState().dirty ?? false
-      })
-      expect(stillDirty).toBe(true)
+      // The kept edits are still visible as an unsaved document in the status bar.
+      await expect(page.getByTestId('status-unsaved')).toBeVisible()
     } finally {
       await closeApp(handle)
     }

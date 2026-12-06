@@ -46,6 +46,7 @@ test.describe('document tabs', () => {
     )
   })
 
+  // e2e-arrange-hook: teardown closes extra test windows
   test.afterEach(async () => {
     for (const extra of handle.electronApp.windows().slice(1)) await extra.close()
   })
@@ -66,43 +67,36 @@ test.describe('document tabs', () => {
     const tabBar = handle.page.getByTestId('tab-bar')
     await expect(tabBar).toBeVisible()
     await expect(tabBar.getByRole('tab')).toHaveCount(2)
-    const before = await handle.page.evaluate(() => (window as any).__tabs.getState().activeTabId)
+    const before = await tabBar.locator('[role="tab"][aria-selected="true"]').textContent()
     await tabBar.locator('[role="tab"][aria-selected="true"]').focus()
     await handle.page.keyboard.press('ArrowRight')
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().activeTabId))
-      .not.toBe(before)
+    await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).not.toHaveText(before ?? '')
+    await expect(tabBar.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true')
   })
 
   test('opening a workspace opens only the first Markdown file as a tab', async () => {
+    // e2e-act-exception: os-file-open-event: the OS file-open event has no DOM path
     await handle.electronApp.evaluate((electron: any, folder: string) => {
       electron.BrowserWindow.getAllWindows()[0]?.webContents.send('app:open-paths', [folder])
     }, scratch)
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().tabs.length))
-      .toBe(1)
-    const state = await handle.page.evaluate(async () => {
-      const docs = await window.api.documents.list()
-      const tabs = (window as any).__tabs.getState().tabs
-      const active = (window as any).__uiStore.getState().activeDocumentId
-      return { docs, tab: tabs[0], active }
-    })
-    const matching = state.docs.find((doc: any) => doc.id === state.active)
-    if (!matching) throw new Error('active document missing from workspace document list')
-    expect(state.tab.title).toBe(matching.title)
-    expect(state.tab.title).not.toBe('未命名')
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(1)
+    // The tab shows the workspace's FIRST markdown file, a.md, as the title 'a' (no extension).
+    // Assert the exact visible text: an accessible-name regex would also match a tab whose name
+    // merely starts with 'a', and the previous `docs[0]?.title` form was vacuous when the
+    // document list came back empty.
+    await expect(tabBar.getByRole('tab').first()).toHaveText('a')
+    await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
   })
 
   test('clicking a file in the sidebar creates a correctly named tab', async () => {
     const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
     const target = docs[1] ?? docs[0]
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${target.id}"]`).click()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().tabs.length))
-      .toBe(1)
-    const tab = await handle.page.evaluate(() => (window as any).__tabs.getState().tabs[0])
-    expect(tab.documentId).toBe(target.id)
-    expect(tab.title).toBe(target.title)
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(1)
+    await expect(tabBar.getByRole('tab').first()).toContainText(target.title)
+    await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
   })
 
   test('single-click sidebar files replace the preview tab', async () => {
@@ -112,20 +106,13 @@ test.describe('document tabs', () => {
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().tabs.length))
-      .toBe(1)
+    await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
     await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
       1,
     )
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
-    await expect
-      .poll(async () => {
-        const tab = await handle.page.evaluate(() => (window as any).__tabs.getState().tabs[0])
-        return tab?.documentId
-      })
-      .toBe(b.id)
+    await expect(handle.page.getByTestId('tab-bar').getByRole('tab').first()).toContainText(b.title)
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
     await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
       1,
@@ -143,12 +130,7 @@ test.describe('document tabs', () => {
 
     await handle.page.locator('article.markdown-preview a[href="b.md"]').click()
 
-    await expect
-      .poll(async () => {
-        const tab = await handle.page.evaluate(() => (window as any).__tabs.getState().tabs[0])
-        return tab?.documentId
-      })
-      .toBe(b.id)
+    await expect(handle.page.getByTestId('tab-bar').getByRole('tab').first()).toContainText(b.title)
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
     await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
       1,
@@ -162,22 +144,15 @@ test.describe('document tabs', () => {
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).dblclick()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().previewTabId))
-      .toBeNull()
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+      0,
+    )
     await expect(handle.page.locator('article.markdown-preview a[href="b.md"]')).toHaveCount(1)
 
     await handle.page.locator('article.markdown-preview a[href="b.md"]').click()
 
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().tabs.length))
-      .toBe(2)
-    const state = await handle.page.evaluate(() => {
-      const tabs = (window as any).__tabs.getState()
-      return { tabs: tabs.tabs, previewTabId: tabs.previewTabId }
-    })
-    expect(state.tabs[1].documentId).toBe(b.id)
-    expect(state.previewTabId).toBe(state.tabs[1].id)
+    await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
+    await expect(handle.page.getByTestId('tab-bar').getByRole('tab').nth(1)).toContainText(b.title)
     await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
       1,
     )
@@ -190,37 +165,18 @@ test.describe('document tabs', () => {
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
-    const tabId = await handle.page.evaluate(() => (window as any).__tabs.getState().activeTabId)
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(1)
     // Put the caret somewhere specific: the link navigation must capture it into the source
-    // entry so Back can restore the position (ADR-0042 §2).
+    // entry so Back can restore the position (ADR-0042 §2). The position mapping itself is
+    // locked by src/renderer/src/store/navigationHistory.test.ts.
     await handle.page.locator('.cm-content').first().click()
-    const selection = await handle.page.evaluate(
-      () => (window as any).__uiStore.getState().editorSelection,
-    )
-    expect(selection).not.toBeNull()
     await handle.page.locator('article.markdown-preview a[href="b.md"]').click()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId))
-      .toBe(b.id)
+    await expect(tabBar.getByRole('tab').first()).toContainText(b.title)
 
     await handle.page.getByTestId('nav-back-btn').click()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId))
-      .toBe(a.id)
-    const state = await handle.page.evaluate(() => {
-      const tabs = (window as any).__tabs.getState()
-      const history = (window as any).__navHistory.getState()
-      return {
-        tabId: tabs.activeTabId,
-        tabs: tabs.tabs.length,
-        entry: history.entryAt(history.cursor),
-      }
-    })
-    expect(state.tabId).toBe(tabId)
-    expect(state.tabs).toBe(1)
-    expect(state.entry?.path.replace(/\\/g, '/')).toContain('/a.md')
-    // The captured caret position survived the link navigation into the source entry.
-    expect(state.entry?.position).toEqual(selection)
+    await expect(tabBar.getByRole('tab').first()).toContainText(a.title)
+    await expect(tabBar.getByRole('tab')).toHaveCount(1)
   })
 
   test('ADR-0042: closing the active tab keeps its right neighbour active', async () => {
@@ -231,28 +187,18 @@ test.describe('document tabs', () => {
 
     // Pin a, open b as a preview tab, then close b: the neighbour (a) must become active.
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).dblclick()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().previewTabId))
-      .toBeNull()
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+      0,
+    )
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
 
     await handle.page.locator('[data-testid="tab-close"]').last().click()
 
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().tabs.length))
-      .toBe(1)
-    const state = await handle.page.evaluate(() => {
-      const tabs = (window as any).__tabs.getState()
-      return {
-        activeId: tabs.activeTabId,
-        tabs: tabs.tabs,
-        doc: (window as any).__uiStore.getState().activeDocumentId,
-      }
-    })
-    expect(state.activeId).toBe(state.tabs[0].id)
-    expect(state.tabs[0].documentId).toBe(a.id)
-    expect(state.doc).toBe(a.id)
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(1)
+    await expect(tabBar.getByRole('tab').first()).toContainText(a.title)
+    await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
   })
 
   test('double-click pins a tab; a later preview never replaces it', async () => {
@@ -262,17 +208,16 @@ test.describe('document tabs', () => {
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).dblclick()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().previewTabId))
-      .toBeNull()
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+      0,
+    )
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
 
-    await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
-      1,
-    )
-    const tabs = await handle.page.evaluate(() => (window as any).__tabs.getState().tabs)
-    expect(tabs.map((tab: { documentId: string }) => tab.documentId)).toEqual([b.id, a.id])
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(2)
+    await expect(tabBar.locator('[data-preview="true"]')).toHaveCount(1)
+    await expect(tabBar.getByRole('tab').nth(0)).toContainText(b.title)
+    await expect(tabBar.getByRole('tab').nth(1)).toContainText(a.title)
   })
 
   test('editing a preview pins it before another preview opens', async () => {
@@ -282,15 +227,13 @@ test.describe('document tabs', () => {
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().previewTabId))
-      .not.toBeNull()
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+      1,
+    )
+    // e2e-arrange-hook: the behaviour under test is tab pinning, not the edit gesture
     await handle.page.evaluate((docId: string) => {
       ;(window as any).__uiStore.getState().reportUnsavedBuffer(docId, '# edited', 'a.md')
     }, a.id)
-    await expect
-      .poll(() => handle.page.evaluate(() => (window as any).__tabs.getState().previewTabId))
-      .toBeNull()
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
@@ -300,6 +243,7 @@ test.describe('document tabs', () => {
   })
 
   test('a real dirty close shows ONE aggregate prompt and Cancel vetoes the close', async () => {
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { responses: [0] })
     await handle.page.evaluate(async () => {
       const docs = await window.api.documents.list()
@@ -307,8 +251,10 @@ test.describe('document tabs', () => {
       w.__tabs.getState().reset()
       for (const d of docs) {
         w.__tabs.getState().openTab(d.id, { title: d.title, activate: false })
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore.getState().reportUnsavedBuffer(d.id, 'draft', d.title)
       }
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setDirty(true)
     })
     const windowsBefore = handle.electronApp.windows().length

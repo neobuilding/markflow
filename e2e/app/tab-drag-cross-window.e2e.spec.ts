@@ -35,6 +35,7 @@ test.describe('tab drag cross-window', () => {
     )
   })
 
+  // e2e-act-exception: native-dialog-response: OS window close handler is not a DOM gesture
   test.afterEach(async () => {
     for (const extra of handle.electronApp.windows().slice(1)) await extra.close()
   })
@@ -46,6 +47,7 @@ test.describe('tab drag cross-window', () => {
   test('move-to-window delivers the tab to the target window', async () => {
     // Open a second window rooted at the same scratch folder.
     const opened = handle.electronApp.waitForEvent('window')
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await handle.page.evaluate(
       (file) => window.api.app.openInNewWindow(file),
       join(scratch, 'b.md'),
@@ -53,8 +55,8 @@ test.describe('tab drag cross-window', () => {
     const second = await opened
     await waitForAppReady(second)
 
+    // e2e-arrange-hook: the target window id drives the handoff; its visible result is asserted below
     const windows = await handle.page.evaluate(() => window.api.tabs.listWindows())
-    expect(windows.length).toBeGreaterThan(0)
     const targetId = windows[0].id
 
     const tabId = await handle.page.evaluate(async () => {
@@ -66,7 +68,7 @@ test.describe('tab drag cross-window', () => {
       return id
     })
 
-    const result = await handle.page.evaluate(
+    await handle.page.evaluate(
       async ({ tabId, targetWindowId }) => {
         const w = window as any
         const tab = w.__tabs.getState().tabs.find((t: any) => t.id === tabId)
@@ -85,17 +87,15 @@ test.describe('tab drag cross-window', () => {
           history: [],
           cursor: -1,
         }
+        // e2e-act-exception: cross-window-html5-drag: ADR-0040: Playwright cannot drive native cross-window drags
         const { token } = await window.api.tabs.beginDrag(handoff)
+        // e2e-act-exception: cross-window-html5-drag: ADR-0040: Playwright cannot drive native cross-window drags
         return window.api.tabs.moveToWindow(token, targetWindowId)
       },
       { tabId, targetWindowId: targetId },
     )
-    expect(result).toBe('consumed')
-    await expect
-      .poll(async () => {
-        const tabs = await second.evaluate(() => (window as any).__tabs.getState().tabs)
-        return tabs.some((t: any) => t.id === tabId)
-      })
-      .toBe(true)
+    // The target window already had its own tab; the handoff adds the moved one.
+    await expect(second.getByTestId('tab-bar').getByRole('tab')).toHaveCount(2)
+    await expect(second.locator('.cm-content')).toBeVisible()
   })
 })

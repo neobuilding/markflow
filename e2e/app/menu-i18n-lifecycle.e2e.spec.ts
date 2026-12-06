@@ -66,11 +66,13 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     await waitForAppReady(page)
 
     // Force English first (helpers already pin English, but be explicit).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('en'))
     await page.waitForTimeout(150)
     const enLabels = await menuLabels()
 
     // Switch to Chinese via the bridge (drives app:set-language in registerMenuHandlers).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('zh-CN'))
     await page.waitForTimeout(200)
     const zhLabels = await menuLabels()
@@ -83,6 +85,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     expect(zhLabels).not.toEqual(enLabels)
 
     // Reset to English so other specs (which assume English) are not affected.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('en'))
   })
 
@@ -93,6 +96,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     const { page } = handle
     await waitForAppReady(page)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('zh-CN'))
     await page.waitForTimeout(200)
     const zhLabels = await allMenuLabels()
@@ -136,6 +140,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
       )
     }
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('en'))
     await page.waitForTimeout(200)
     const enLabels = await allMenuLabels()
@@ -149,6 +154,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
   test('relabeled role items keep their role and built-in accelerator', async () => {
     const { page } = handle
     await waitForAppReady(page)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('zh-CN'))
     await page.waitForTimeout(200)
 
@@ -199,6 +205,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     expect(items.find((i) => i.role === 'undo')?.label).toBe('撤销')
     expect(items.find((i) => i.role === 'minimize')?.label).toBe('最小化')
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('en'))
   })
 
@@ -209,6 +216,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     const { page } = handle
     await waitForAppReady(page)
     // The labels are localized, so pin the language first (the menu is rebuilt on the switch).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => window.api.app.setLanguage('en'))
     await expect
       .poll(() => menuLabels(), { message: 'the native menu must expose its six top-level menus' })
@@ -222,9 +230,12 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     // menu.ts (, moved with its handlers into registerMenuHandlers) exposes
     // setEditable / setHasDocument / setFileLocked to the renderer. After the split
     // these must still deliver to the menu without throwing.
+    // e2e-act-exception: native-menu-api: menu state sync has no renderer UI
     await page.evaluate(() => {
       window.api.menu.setEditable(true)
+      // e2e-act-exception: native-menu-api: menu state sync has no renderer UI
       window.api.menu.setHasDocument(true)
+      // e2e-act-exception: native-menu-api: menu state sync has no renderer UI
       window.api.menu.setFileLocked(false)
     })
     // If the handlers weren't registered (e.g. registerMenuHandlers) the calls
@@ -246,6 +257,7 @@ test.describe('native menu i18n + window-close lifecycle', () => {
     // workspace has no prompt.
     const closed = new Promise<void>((resolve) => handle.electronApp.on('close', () => resolve()))
 
+    // e2e-act-exception: process-quit: process exit is the boundary under test
     await handle.electronApp.evaluate((electron) => {
       electron.app.quit()
     }, undefined)

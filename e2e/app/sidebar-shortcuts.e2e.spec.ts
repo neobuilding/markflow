@@ -45,6 +45,7 @@ test.describe('sidebar shortcuts and the activity bar', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -209,6 +210,7 @@ test.describe('sidebar shortcuts and the activity bar', () => {
     await expect(page.getByTestId('activity-bar-search')).toHaveAttribute('aria-selected', 'true')
 
     // Activating the menu item is what the OS does on a real ⌘⇧X press.
+    // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('export-html')?.click()
     })

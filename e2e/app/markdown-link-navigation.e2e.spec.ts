@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { mkTempDir } from '../helpers/temp'
 import { expectTooltipText, hoverTooltip } from '../helpers/tooltip'
 import { resetAppState } from '../helpers/reset'
+import { activeTabTitle } from '../helpers/visible-state'
 
 // Regression loop for: clicking a relative link in the preview must NOT navigate
 // the whole Electron window (which wiped the React UI and left a blank/hung app).
@@ -50,14 +51,15 @@ test.describe('markdown link navigation', () => {
       async ({ indexFile, targetFile }) => {
         const index = await window.api.documents.import(indexFile)
         const target = await window.api.documents.import(targetFile)
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        // A failed import must fail the ARRANGE step. Handing a null id to the action under test
+        // would turn a fixture problem into a confusing "the link did not navigate" failure.
+        if (!index || !target) throw new Error('link fixture import failed')
+        return { indexId: index.id, targetId: target.id }
       },
       { indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    expect(ids.targetId).toBeTruthy()
 
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     await expect(page.locator('article.markdown-preview a[href="target.md"]')).toHaveCount(1)
 
     const urlBefore = page.url()
@@ -67,11 +69,12 @@ test.describe('markdown link navigation', () => {
     await expect(page.locator('article.markdown-preview')).toBeVisible()
     expect(page.url()).toBe(urlBefore)
 
-    // The linked document becomes the active one in the same window. Assert by PATH, not by the
-    // id from import above: with no workspace root set, navigateToPath calls setWorkspaceRoot,
-    // which clears the document store and re-imports the file with a NEW id (ADR-0038 §3.2 —
-    // ids are invalid across a workspace change; the absolute path is the durable key).
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    // The linked document becomes the active one in the same window. Assert by the tab title,
+    // not by the id from import above: with no workspace root set, navigateToPath calls
+    // setWorkspaceRoot, which clears the document store and re-imports the file with a NEW id
+    // (ADR-0038 §3.2 — ids are invalid across a workspace change). The title is the durable,
+    // user-visible key.
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
   })
 
   test('a link to a nested file expands its folder and reveals the row', async () => {
@@ -92,14 +95,14 @@ test.describe('markdown link navigation', () => {
         const target = await window.api.documents.import(targetFile)
         const w = window as any
         w.__uiStore.getState().setWorkspaceRoot(root)
-        w.__uiStore.getState().setActiveDocumentId(index?.id ?? null)
+        if (!index || !target) throw new Error('link fixture import failed')
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
+        w.__uiStore.getState().setActiveDocumentId(index.id)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        return { indexId: index.id, targetId: target.id }
       },
       { root: scratch, indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    expect(ids.targetId).toBeTruthy()
 
     // Reveal follows the absolute path: the click may re-import the target under a new id when
     // the workspace moves into the nested folder (ADR-0038 §3.2), so address rows by path.
@@ -115,7 +118,7 @@ test.describe('markdown link navigation', () => {
     const targetDocId = await docRowIdByPath(page, targetFile)
     const targetRow = page.locator(`[data-testid="doc-item"][data-doc-id="${targetDocId}"]`)
     await expect(targetRow).toBeVisible()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('deep-target')
     // Reveal is not just a DOM presence check: the row must be inside the scroll viewport.
     const box = await targetRow.boundingBox()
     const area = await page.getByTestId('sidebar-tree-area').boundingBox()
@@ -136,11 +139,11 @@ test.describe('markdown link navigation', () => {
         const w = window as any
         w.__uiStore.getState().setWorkspaceRoot(root)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
-        return doc?.id ?? null
+        if (!doc) throw new Error('long-name fixture import failed')
+        return doc.id
       },
       { root: scratch, longFile },
     )
-    expect(id).toBeTruthy()
 
     const testId = `sidebar-doc-name-${id}`
     const label = page.getByTestId(testId)
@@ -167,14 +170,15 @@ test.describe('markdown link navigation', () => {
       async ({ indexFile, targetFile }) => {
         const index = await window.api.documents.import(indexFile)
         const target = await window.api.documents.import(targetFile)
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        // A failed import must fail the ARRANGE step. Handing a null id to the action under test
+        // would turn a fixture problem into a confusing "the link did not navigate" failure.
+        if (!index || !target) throw new Error('link fixture import failed')
+        return { indexId: index.id, targetId: target.id }
       },
       { indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    expect(ids.targetId).toBeTruthy()
 
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     // The actual regression: markdown-it's default validateLink used to turn this into
     // plain text, and DOMPurify stripped it from any anchor that did get through.
     const link = page.locator('article.markdown-preview a[href^="file:///"]')
@@ -182,7 +186,7 @@ test.describe('markdown link navigation', () => {
     const urlBefore = page.url()
     await link.click()
 
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('file-target')
     expect(page.url()).toBe(urlBefore)
   })
 
@@ -198,20 +202,21 @@ test.describe('markdown link navigation', () => {
       async ({ indexFile, targetFile }) => {
         const index = await window.api.documents.import(indexFile)
         const target = await window.api.documents.import(targetFile)
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        // A failed import must fail the ARRANGE step. Handing a null id to the action under test
+        // would turn a fixture problem into a confusing "the link did not navigate" failure.
+        if (!index || !target) throw new Error('link fixture import failed')
+        return { indexId: index.id, targetId: target.id }
       },
       { indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    expect(ids.targetId).toBeTruthy()
 
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     // The scratch directory can be on any drive — use the path's own drive letter.
     const drive = targetFile.slice(0, 2)
     const link = page.locator(`article.markdown-preview a[href^="${drive}"]`)
     await expect(link).toHaveCount(1)
     await link.click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('drive-target')
   })
 
   test('Back returns to the previous file and Forward returns to the linked file', async () => {
@@ -224,24 +229,26 @@ test.describe('markdown link navigation', () => {
       async ({ indexFile, targetFile }) => {
         const index = await window.api.documents.import(indexFile)
         const target = await window.api.documents.import(targetFile)
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        // A failed import must fail the ARRANGE step. Handing a null id to the action under test
+        // would turn a fixture problem into a confusing "the link did not navigate" failure.
+        if (!index || !target) throw new Error('link fixture import failed')
+        return { indexId: index.id, targetId: target.id }
       },
       { indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     await page.locator('article.markdown-preview a[href="target.md"]').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
 
     const back = page.getByTestId('nav-back-btn')
     const forward = page.getByTestId('nav-forward-btn')
     await expect(back).toBeEnabled()
     await expect(forward).toBeDisabled()
     await back.click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(indexFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('index')
     await expect(forward).toBeEnabled()
     await forward.click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
   })
 
   test('Alt+ArrowLeft walks history, but the editor keeps its own ArrowLeft', async () => {
@@ -254,31 +261,34 @@ test.describe('markdown link navigation', () => {
       async ({ indexFile, targetFile }) => {
         const index = await window.api.documents.import(indexFile)
         const target = await window.api.documents.import(targetFile)
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        // A failed import must fail the ARRANGE step. Handing a null id to the action under test
+        // would turn a fixture problem into a confusing "the link did not navigate" failure.
+        if (!index || !target) throw new Error('link fixture import failed')
+        return { indexId: index.id, targetId: target.id }
       },
       { indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     await page.locator('article.markdown-preview a[href="target.md"]').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
 
     // Focus is outside the editor after the link click → the browser-style shortcut moves back.
     await page.keyboard.press('Alt+ArrowLeft')
-    await expect.poll(() => activeDocPath(page)).toBe(norm(indexFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('index')
 
     // Re-enter the target, then focus the editor: the same chord must stay with CodeMirror
     // (syntax movement), NOT trigger a second history move. A read-only .cm-content is not
     // focusable, so the app must be switched to edit mode first — otherwise focus stays on <body>
     // and this case would exercise the browser shortcut instead of the editor one.
     await page.getByTestId('nav-forward-btn').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
     await page.locator('.cm-content').click()
     await expect(page.locator('.cm-content')).toBeFocused()
     await page.keyboard.press('Alt+ArrowLeft')
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
   })
 
   test('an external link asks for confirmation and Cancel leaves the app alone', async () => {
@@ -288,14 +298,15 @@ test.describe('markdown link navigation', () => {
     const id = await page.evaluate(
       async ({ indexFile }) => {
         const doc = await window.api.documents.import(indexFile)
-        return doc?.id ?? null
+        if (!doc) throw new Error('link fixture import failed')
+        return doc.id
       },
       { indexFile },
     )
-    expect(id).toBeTruthy()
 
-    await activate(page, id!)
+    await activate(page, id)
     // Third button = Cancel; the OS handler must never see this target.
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 2 })
     const urlBefore = page.url()
     await page.locator('article.markdown-preview a[href="https://example.com/paper.pdf"]').click()
@@ -323,24 +334,25 @@ test.describe('markdown link navigation', () => {
         const target = await window.api.documents.import(targetFile)
         const w = window as any
         w.__uiStore.getState().setWorkspaceRoot(root)
-        w.__uiStore.getState().setActiveDocumentId(index?.id ?? null)
+        if (!index || !target) throw new Error('link fixture import failed')
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
+        w.__uiStore.getState().setActiveDocumentId(index.id)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
-        return { indexId: index?.id ?? null, targetId: target?.id ?? null }
+        return { indexId: index.id, targetId: target.id }
       },
       { root: scratch, indexFile, targetFile },
     )
-    expect(ids.indexId).toBeTruthy()
-    expect(ids.targetId).toBeTruthy()
 
-    await activate(page, ids.indexId!)
+    await activate(page, ids.indexId)
     await page.locator('article.markdown-preview a[href="/docs/abs-target.md"]').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('abs-target')
   })
 })
 
 async function activate(page: Page, id: string): Promise<void> {
   await page.evaluate((id) => {
     const w = window as any
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     w.__uiStore.getState().setActiveDocumentId(id)
     w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
   }, id)
@@ -365,18 +377,4 @@ async function docRowIdByPath(page: Page, absPath: string): Promise<string | nul
     )
     return el?.dataset.docId ?? null
   }, norm(absPath))
-}
-
-// Path is the durable navigation key across a workspace replacement (ADR-0038 §3.2):
-// setWorkspaceRoot clears the store, so an id captured before a link click goes stale.
-async function activeDocPath(page: Page): Promise<string | null> {
-  return page
-    .evaluate(async () => {
-      const w = window as any
-      const id = w.__uiStore.getState().activeDocumentId as string | null
-      if (!id) return null
-      const doc = await window.api.documents.get(id)
-      return doc?.filePath ?? null
-    })
-    .then(norm)
 }

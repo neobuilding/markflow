@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkTempDir } from '../helpers/temp'
 import { resetAppState } from '../helpers/reset'
+import { activeTabTitle } from '../helpers/visible-state'
 
 // The navigation history's right-click menu (ADR-0039 §3.5): choosing an entry JUMPS the cursor
 // to it. A jump must never APPEND an entry — otherwise the history would grow every time the
@@ -41,7 +42,7 @@ test.describe('navigation history right-click menu', () => {
   test('picking a history entry jumps to it without appending to the history', async () => {
     const { page } = handle
     await page.locator('article.markdown-preview a[href="target.md"]').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
 
     const back = page.getByTestId('nav-back-btn')
     const forward = page.getByTestId('nav-forward-btn')
@@ -53,24 +54,24 @@ test.describe('navigation history right-click menu', () => {
     await expect(item).toBeVisible()
     await item.click()
 
-    await expect.poll(() => activeDocPath(page)).toBe(norm(indexFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('index')
     // The jump MOVED the cursor instead of appending: Forward is still available, and it leads
     // back to the document the user came from. An append would have put the cursor at the end
     // of a longer list, leaving Forward disabled.
     await expect(forward).toBeEnabled()
     await forward.click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
   })
 
   test('right-clicking Forward lists later entries and jumps without appending', async () => {
     const { page } = handle
     await page.locator('article.markdown-preview a[href="target.md"]').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
 
     // Move the cursor back so the Forward menu has an entry to offer (ADR-0039 §3.5 requires
     // the same right-click list on BOTH buttons).
     await page.getByTestId('nav-back-btn').click()
-    await expect.poll(() => activeDocPath(page)).toBe(norm(indexFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('index')
 
     await page.getByTestId('nav-forward-btn').click({ button: 'right' })
     // The testid carries the ABSOLUTE history index, not a relative offset: with two entries
@@ -79,7 +80,7 @@ test.describe('navigation history right-click menu', () => {
     await expect(item).toBeVisible()
     await item.click()
 
-    await expect.poll(() => activeDocPath(page)).toBe(norm(targetFile))
+    await expect.poll(() => activeTabTitle(page)).toBe('target')
     // The jump MOVED the cursor, never appended: Back is still available afterwards.
     await expect(page.getByTestId('nav-back-btn')).toBeEnabled()
   })
@@ -89,23 +90,10 @@ async function openIndex(page: Page, file: string): Promise<void> {
   await page.evaluate(async (file) => {
     const doc = await window.api.documents.import(file)
     const w = window as any
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     w.__uiStore.getState().setActiveDocumentId(doc?.id ?? null)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
   }, file)
   await expect(page.locator('article.markdown-preview')).toBeVisible()
-}
-
-// The document store keeps forward slashes while node:path.join() uses the host separator, so
-// compare paths in one canonical shape (docs/agents/testing.md).
-const norm = (p: string | null): string | null => (p ? p.replace(/\\/g, '/') : p)
-
-async function activeDocPath(page: Page): Promise<string | null> {
-  const path = await page.evaluate(async () => {
-    const w = window as any
-    const id = w.__uiStore.getState().activeDocumentId as string | null
-    if (!id) return null
-    const doc = await window.api.documents.get(id)
-    return doc?.filePath ?? null
-  })
-  return norm(path)
 }

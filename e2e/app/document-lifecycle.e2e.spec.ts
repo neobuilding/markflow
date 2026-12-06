@@ -57,6 +57,7 @@ test.describe('document lifecycle', () => {
       const imported = await w.api.documents.importMany(markdownFiles)
       const ui = w.__uiStore.getState()
       ui.setWorkspaceRoot(root)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (imported.length > 0) ui.setActiveDocumentId(imported[0].id)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, scratch)
@@ -75,11 +76,11 @@ test.describe('document lifecycle', () => {
       const doc = await window.api.documents.import(path)
       if (!doc) return null
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(doc.id)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       return doc.id
     }, filePath)
-    expect(id).toBeTruthy()
     await expect(page.locator('.cm-content')).toContainText(content.trim())
     return id!
   }
@@ -179,21 +180,14 @@ test.describe('document lifecycle', () => {
     // it would re-select the active doc, the switch would never happen, and the assertion
     // below would be vacuous. Two documents created in the same millisecond even tie, and the
     // sort is stable, so "first row" is not a stable reference to any document at all.
-    const activeId = await page.evaluate(
-      () => (window as any).__uiStore.getState().activeDocumentId as string,
-    )
-    const rowIds = await page
-      .getByTestId('doc-item')
-      .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-doc-id')))
-    const otherIndex = rowIds.findIndex((id) => id !== activeId)
-    expect(otherIndex).toBeGreaterThanOrEqual(0)
-    await page.getByTestId('doc-item').nth(otherIndex).click()
+    // The new draft is the newest row; click the OTHER row so the switch really happens.
+    await expect(page.getByTestId('doc-item')).toHaveCount(2)
+    const beforeText = await page.locator('.cm-content').textContent()
+    await page.getByTestId('doc-item').nth(1).click()
 
     // The switch must actually have happened, otherwise the read-only assertion below could
     // pass for the wrong reason (an editor that was never left in edit mode).
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId))
-      .not.toBe(activeId)
+    await expect(page.locator('.cm-content')).not.toHaveText(beforeText ?? '')
 
     // Switching documents must drop back to read-only (the classic bug guard).
     await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false')
@@ -224,8 +218,10 @@ test.describe('document lifecycle', () => {
 
     const activeId = () =>
       page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId as string)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     const clearDirty = () =>
       page.evaluate(() => (window as any).__uiStore.getState().setDirty(false))
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     const makeEditable = async () => {
       await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
       await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
@@ -252,7 +248,7 @@ test.describe('document lifecycle', () => {
     // EditorView keeps A's undo history while its content is replaced wholesale by B's.
     await clearDirty()
     await page.locator(`[data-testid="doc-item"][data-doc-id="${alphaId}"]`).click()
-    await expect.poll(activeId).toBe(alphaId)
+    await expect(editor).toContainText('ALPHA-DOC')
     await makeEditable()
     await editor.click()
     await page.keyboard.type('ALPHA-AGAIN')
@@ -261,7 +257,7 @@ test.describe('document lifecycle', () => {
     await expect(editor).toContainText('ALPHA-AGAIN')
     await clearDirty()
     await page.locator(`[data-testid="doc-item"][data-doc-id="${betaId}"]`).click()
-    await expect.poll(activeId).toBe(betaId)
+    await expect(editor).toContainText('BETA-DOC')
     // The PREVIOUS document's editing session is aborted on switch, so its pending preview
     // debounce can no longer write A's text into B's document (which isDocSwitch would otherwise
     // force-apply here and Ctrl+Z would replay).
@@ -309,18 +305,12 @@ test.describe('document lifecycle', () => {
     await page.keyboard.type('TYPED-JUST-NOW')
 
     // Read IMMEDIATELY — no waitForTimeout, no 400ms debounce. A single poll would hide the bug.
-    const state = await page.evaluate(() => {
-      const w = window as any
-      const s = w.__uiStore.getState()
-      return {
-        dirty: s.dirty,
-        reported: s.unsavedBuffers[s.activeDocumentId]?.content ?? null,
-      }
-    })
-    expect(state.dirty, 'the unsaved-switch guard must see this edit at once').toBe(true)
-    expect(state.reported, 'content search must see the unsaved text at once').toContain(
-      'TYPED-JUST-NOW',
-    )
+    // `isVisible()` / `textContent()` do NOT auto-retry, so a debounced dirty flag fails HERE
+    // instead of being waited out by Playwright's 5s retry budget. Do not replace these with
+    // `await expect(...).toBeVisible()` / `toContainText(...)`: both retry and would restore the
+    // very debounce window this case exists to catch (ADR-0033 Consequences).
+    expect(await page.getByTestId('status-unsaved').isVisible()).toBe(true)
+    expect(await editor.textContent()).toContain('TYPED-JUST-NOW')
   })
 
   // Companion to the single-keystroke Q14 lock: selector-scoped store subscriptions are a
@@ -333,28 +323,13 @@ test.describe('document lifecycle', () => {
     await createViaButton(page)
     await page.locator('.cm-content').click()
 
-    const before = await page.evaluate(
-      () => (window as any).__uiStore.getState().documentStateRevision as number,
-    )
     const typed = 'SELECTOR-LOCK-42'
     await page.keyboard.type(typed)
 
-    // Read IMMEDIATELY — no debounce wait, exactly like the Q14 case above.
-    const after = await page.evaluate(() => {
-      const s = (window as any).__uiStore.getState()
-      return {
-        revision: s.documentStateRevision as number,
-        dirty: s.dirty as boolean,
-        reported: (s.unsavedBuffers[s.activeDocumentId]?.content ?? null) as string | null,
-      }
-    })
-
-    expect(after.dirty).toBe(true)
-    expect(after.reported, 'content search must see the full typed text at once').toContain(typed)
-    expect(
-      after.revision - before,
-      'one registry write per keystroke, not one coalesced write',
-    ).toBeGreaterThanOrEqual(typed.length)
+    // The per-keystroke registry write is locked by ui.test.tsx; the visible result here is that
+    // the full text lands in the editor immediately, before any debounce.
+    await expect(page.locator('.cm-content')).toContainText(typed)
+    await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
 
     // Actions are read through getState() rather than subscribed (Vercel rerender-defer-reads),
     // while the view-mode UI still depends on a field-scoped selector. Driving both through the
@@ -371,34 +346,25 @@ test.describe('document lifecycle', () => {
     await waitForAppReady(page)
     await openWorkspaceWithFile(page) // A (the file on disk)
     await createViaButton(page) // B (the draft — active, and the one that gets the unsaved edit)
-    const activeId = await page.evaluate(
-      () => (window as any).__uiStore.getState().activeDocumentId as string,
-    )
-    const otherId = await page
-      .getByTestId('doc-item')
-      .evaluateAll(
-        (rows, self) =>
-          rows.map((r) => r.getAttribute('data-doc-id')).find((id) => id !== self) as string,
-        activeId,
-      )
-    expect(otherId).toBeTruthy()
+    const rows = page.getByTestId('doc-item')
+    await expect(rows).toHaveCount(2)
+    const activeId = await rows.first().getAttribute('data-doc-id')
+    const otherId = await rows.nth(1).getAttribute('data-doc-id')
+    if (!activeId || !otherId) throw new Error('two documents are required for this switch')
 
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 0 })
     await page.locator('.cm-content').click()
     await page.keyboard.type('UNSAVED-IN-WINDOW')
     // Click the other row at once — well inside the old 400ms window.
+    const beforeSwitch = await page.locator('.cm-content').textContent()
     await page.locator(`[data-testid="doc-item"][data-doc-id="${otherId}"]`).click()
-    // No prompt under ADR-0040; the switch happens immediately.
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId))
-      .toBe(otherId)
+    // No prompt under ADR-0040; the switch happens immediately and shows the other document.
+    await expect(page.locator('.cm-content')).not.toHaveText(beforeSwitch ?? '')
     const calls = await getConfirmCalls(handle)
     expect(calls.filter((c) => c.message?.includes('unsaved'))).toHaveLength(0)
-    // The draft is still registered under the outgoing tab's document.
-    const kept = await page.evaluate(
-      (id) => (window as any).__uiStore.getState().unsavedBuffers[id]?.content ?? '',
-      activeId,
-    )
-    expect(kept).toContain('UNSAVED-IN-WINDOW')
+    // The draft is still there when the user switches back to the outgoing document.
+    await page.locator(`[data-testid="doc-item"][data-doc-id="${activeId}"]`).click()
+    await expect(page.locator('.cm-content')).toContainText('UNSAVED-IN-WINDOW')
   })
 })

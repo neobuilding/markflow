@@ -64,11 +64,12 @@ test.describe('preview render pipeline', () => {
       (f) => window.api.documents.import(f).then((d: any) => d.id),
       file,
     )
-    expect(id).toBeTruthy()
     await page.evaluate(
       (args) => {
         const w = window as any
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore.getState().setActiveDocumentId(args.id)
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         if (args.editable) w.__uiStore.getState().setEditable(true)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       },

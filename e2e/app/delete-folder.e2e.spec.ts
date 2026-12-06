@@ -51,6 +51,7 @@ test.describe('delete watched folder (admin-permission regression)', () => {
       const imported = await (window as any).api.documents.importMany(markdownFiles)
       const ui = (window as any).__uiStore.getState()
       ui.setWorkspaceRoot(f)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (imported.length > 0) ui.setActiveDocumentId(imported[0].id)
     }, folder)
     if (expectedDocs > 0) {
@@ -78,6 +79,7 @@ test.describe('delete watched folder (admin-permission regression)', () => {
     await expect(sub).toBeVisible()
     await sub.click({ button: 'right' })
     await expect(page.getByTestId('side-delete-folder')).toBeVisible()
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(electronApp, 1) // confirm = OK
     await page.getByTestId('side-delete-folder').click()
 

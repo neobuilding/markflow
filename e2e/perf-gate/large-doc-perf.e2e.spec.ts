@@ -114,11 +114,11 @@ test.describe('large document preview performance (diagnostic)', () => {
       cpSync(E2E_FIXTURE_DIR, scratch, { recursive: true })
       const docPath = join(scratch, LARGE_DOC_NAME)
 
+      // e2e-arrange-hook: import the fixture; the visible load assertion below proves it opened
       const docId = await page.evaluate(
         (f) => window.api.documents.import(f).then((d: any) => d?.id),
         docPath,
       )
-      expect(docId, 'demo-large.en.md must import').toBeTruthy()
 
       // Arm the passive probes BEFORE activation so nothing in the load window is missed.
       await installLoadProbe(page)
@@ -126,6 +126,7 @@ test.describe('large document preview performance (diagnostic)', () => {
       const t0 = Date.now()
       await page.evaluate((id) => {
         const w = window as any
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore.getState().setActiveDocumentId(id)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       }, docId)
@@ -158,6 +159,7 @@ test.describe('large document preview performance (diagnostic)', () => {
       expect(struct.localImagesLoaded).toBe(struct.localImages)
 
       // ── typing latency on a large document (D-D / D-E cost) ──
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
       const marker = `PERF_PROBE_${Date.now()}`
       await page.locator('.cm-content').click()

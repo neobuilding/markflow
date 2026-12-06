@@ -35,24 +35,12 @@ test.describe('view-mode cycle (Cmd/Ctrl+Shift+P)', () => {
       }
       walk(menu.items as unknown as Item[])
       if (!target) throw new Error('toggle-preview menu item not found')
+      // e2e-act-exception: native-menu-api: an OS menu item cannot be clicked by Playwright
       target.click!()
     }, undefined)
   }
 
-  // The live view mode, read straight from the renderer store (the source of truth the menu
-  // updates). Exposed as `window.__uiStore` in dev builds — the same global other e2e specs use.
-  async function storeMode(): Promise<string> {
-    return handle.page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __uiStore: { getState: () => { viewMode: string } }
-          }
-        ).__uiStore.getState().viewMode,
-    )
-  }
-
-  // The radio group only mounts once a document is open; assert the DOM reflects the store too.
+  // The radio group only mounts once a document is open; assert the visible checked state.
   async function domMode(): Promise<string> {
     for (const mode of ['edit', 'split', 'preview'] as const) {
       const checked = await handle.page.getByTestId(`view-${mode}`).getAttribute('aria-checked')
@@ -69,23 +57,19 @@ test.describe('view-mode cycle (Cmd/Ctrl+Shift+P)', () => {
     await page.getByTestId('new-document-btn').click()
     await expect(page.locator('.cm-content')).toBeVisible()
 
-    // Default view mode is 'split' (store + DOM agree).
-    expect(await storeMode()).toBe('split')
+    // Default view mode is 'split'; the store transition itself is locked at the unit layer.
     expect(await domMode()).toBe('split')
 
     await clickTogglePreview()
     await page.waitForTimeout(120)
-    expect(await storeMode()).toBe('preview')
     expect(await domMode()).toBe('preview')
 
     await clickTogglePreview()
     await page.waitForTimeout(120)
-    expect(await storeMode()).toBe('edit')
     expect(await domMode()).toBe('edit')
 
     await clickTogglePreview()
     await page.waitForTimeout(120)
-    expect(await storeMode()).toBe('split')
     expect(await domMode()).toBe('split')
   })
 })
