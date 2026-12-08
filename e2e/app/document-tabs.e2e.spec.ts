@@ -8,8 +8,9 @@ import {
 } from '../helpers/launch'
 import { resetAppState } from '../helpers/reset'
 import { mkTempDir } from '../helpers/temp'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 type ListedDoc = { id: string; title: string; filePath?: string | null }
 
@@ -36,10 +37,13 @@ test.describe('document tabs', () => {
     writeFileSync(join(scratch, 'b.md'), '# B\n', 'utf-8')
     await handle.page.evaluate(
       async ({ root, files }) => {
+        // e2e-arrange-hook: deterministic fixture; visible tab/doc assertions below prove the setup
         await window.api.documents.setWorkspaceRoot(root)
         await window.api.documents.importMany(files)
         const w = window as any
+        // e2e-arrange-hook: arrange-only workspace root; the sidebar is visible proof in other tests
         w.__uiStore.getState().setWorkspaceRoot(root)
+        // e2e-arrange-hook: refresh the sidebar after the fixture import
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       },
       { root: scratch, files: [join(scratch, 'a.md'), join(scratch, 'b.md')] },
@@ -54,6 +58,34 @@ test.describe('document tabs', () => {
   test.afterAll(async () => {
     await closeApp(handle)
   })
+
+  // Both helpers read RENDERED geometry, never the store mirrors that the bug corrupts.
+  const readPanes = (page: AppHandle['page']) =>
+    page.evaluate(() => {
+      const ed = document.querySelector('.cm-scroller') as HTMLElement
+      // The preview scroller is the nearest ancestor that actually overflows.
+      let el: HTMLElement | null = document.querySelector('article.markdown-preview')
+      let pv: HTMLElement | null = null
+      for (let i = 0; i < 5 && el; i += 1) {
+        if (el.scrollHeight > el.clientHeight + 4) {
+          pv = el
+          break
+        }
+        el = el.parentElement
+      }
+      return {
+        editor: Math.round(ed.scrollTop),
+        editorMax: Math.round(ed.scrollHeight - ed.clientHeight),
+        preview: pv ? Math.round(pv.scrollTop) : -1,
+        previewMax: pv ? Math.round(pv.scrollHeight - pv.clientHeight) : -1,
+      }
+    })
+  const projectPreview = (sample: {
+    editor: number
+    editorMax: number
+    previewMax: number
+  }): number =>
+    Math.round((sample.editor / Math.max(1, sample.editorMax)) * Math.max(1, sample.previewMax))
 
   test('arrow keys switch tabs and the editor binds to the target document', async () => {
     await handle.page.evaluate(async () => {
@@ -72,6 +104,377 @@ test.describe('document tabs', () => {
     await handle.page.keyboard.press('ArrowRight')
     await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).not.toHaveText(before ?? '')
     await expect(tabBar.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true')
+  })
+
+  test('switching tabs keeps the caret where it was left', async () => {
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const a = findFixtureDoc(docs, 'a.md')
+    const b = findFixtureDoc(docs, 'b.md')
+    if (!a || !b) throw new Error('fixture documents are missing')
+
+    await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).dblclick()
+    await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
+    const tabBar = handle.page.getByTestId('tab-bar')
+    await expect(tabBar.getByRole('tab')).toHaveCount(2)
+    const switchTab = async (key: 'ArrowLeft' | 'ArrowRight') => {
+      await tabBar.locator('[role="tab"][aria-selected="true"]').focus()
+      await handle.page.keyboard.press(key)
+    }
+
+    // Park the caret at the end of A through real UI gestures, then leave the tab.
+    await switchTab('ArrowLeft')
+    await expect(tabBar.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true')
+    const editor = handle.page.locator('.cm-content').first()
+    await expect(editor).toBeVisible()
+    await editor.click()
+    await handle.page.keyboard.press('Control+End')
+
+    await switchTab('ArrowRight')
+    await expect(tabBar.getByRole('tab').last()).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# B')
+
+    await switchTab('ArrowLeft')
+    await expect(tabBar.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# A')
+
+    // CodeMirror renders the caret's line with the active-line highlight. After the round trip
+    // it must still be the last line — not the first line the editor defaults to on load.
+    await expect(handle.page.locator('.cm-content .cm-line').last()).toHaveClass(/cm-activeLine/)
+    // Reactivation restores the tab's own editability (ADR-0040), so enable edit mode AFTER the
+    // round trip. At the pinned standard viewport the toggle lives in the editor bar's overflow.
+    if ((await editor.getAttribute('contenteditable')) !== 'true') {
+      await handle.page.getByTestId('editor-overflow-btn').click()
+      await handle.page.getByTestId('editor-readonly-btn').click()
+    }
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+    // Programmatic focus is dropped by Electron's foreground lock, so use a real pointer gesture
+    // on the remembered line before typing.
+    const lastLine = handle.page.locator('.cm-content .cm-line').last()
+    await lastLine.click({ position: { x: 1, y: 1 } })
+    await handle.page.keyboard.type('z')
+    await expect(lastLine).toHaveText('z')
+  })
+
+  test('clicking tabs keeps the caret and viewport in a long document', async () => {
+    const longPath = join(scratch, 'long.md')
+    const body = ['# LONG', ...Array.from({ length: 200 }, (_, i) => `body line ${i + 1}`)]
+    writeFileSync(longPath, `${body.join('\n')}\n`, 'utf-8')
+    await handle.page.evaluate(async (path) => {
+      // e2e-arrange-hook: deterministic long fixture; the visible document is asserted below
+      await window.api.documents.importMany([path])
+      // e2e-arrange-hook: refresh the sidebar after the fixture import
+      ;(window as any).__queryClient.invalidateQueries({ queryKey: ['documents'] })
+    }, longPath)
+
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const long = findFixtureDoc(docs, 'long.md')
+    const b = findFixtureDoc(docs, 'b.md')
+    if (!long || !b) throw new Error('fixture documents are missing')
+    const docItem = (id: string) =>
+      handle.page.locator(`[data-testid="doc-item"][data-doc-id="${id}"]`)
+    await docItem(long.id).dblclick()
+    await docItem(b.id).click()
+
+    const tabs = handle.page.getByTestId('tab-bar').getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    const tabLabel = (n: number) => tabs.nth(n).locator('span').first()
+    await tabLabel(0).click()
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+
+    const editor = handle.page.locator('.cm-content').first()
+    await editor.click()
+    if ((await editor.getAttribute('contenteditable')) !== 'true') {
+      await handle.page.getByTestId('editor-overflow-btn').click()
+      await handle.page.getByTestId('editor-readonly-btn').click()
+    }
+    await editor.click()
+    await handle.page.keyboard.press('Control+End')
+    await expect(handle.page.getByText('body line 200', { exact: true }).first()).toBeInViewport()
+
+    // Move the caret away from both ends with real key presses: a caret-only restore would
+    // scroll it into view at a DIFFERENT offset, which the assertions below must catch.
+    for (let i = 0; i < 35; i += 1) await handle.page.keyboard.press('ArrowUp')
+    const caretText = (await handle.page.locator('.cm-activeLine').first().textContent())?.trim()
+    // Guard against a vacuous baseline: the caret must be in the BODY, not on the heading line.
+    expect(caretText).toMatch(/^body line /)
+    // A rendered line's DOM index is NOT a viewport proxy: CodeMirror re-creates virtualized lines
+    // on activation, so nth(10) changes text even when scrollTop is identical (measured 165 -> 154
+    // with a byte-identical offset). Read the offset from rendered geometry, never the store.
+    const scrollTop = () =>
+      handle.page.evaluate(() => (document.querySelector('.cm-scroller') as HTMLElement).scrollTop)
+    let previousTop = -1
+    let stableSamples = 0
+    await expect
+      .poll(async () => {
+        const current = await scrollTop()
+        stableSamples = current === previousTop ? stableSamples + 1 : 0
+        previousTop = current
+        return stableSamples
+      })
+      .toBeGreaterThanOrEqual(2)
+    const topBefore = previousTop
+    expect(topBefore).toBeGreaterThan(1000)
+
+    await tabLabel(1).click()
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await tabLabel(0).click()
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-activeLine').first()).toHaveText(caretText!)
+    // The viewport is restored over several animation frames, so the end state is polled and
+    // compared as an integer offset (a raw float delta is not a business-meaningful value).
+    await expect.poll(async () => Math.round(await scrollTop())).toBe(Math.round(topBefore))
+  })
+
+  test('readonly split tabs restore the caret and BOTH panes across repeated clicks', async () => {
+    // The user's exact scenario: split + read-only, two long documents, caret and viewport parked
+    // at DIFFERENT offsets, then repeated mouse clicks on the tab strip (ADR-0042 per-tab view
+    // state). BOTH panes are asserted: a switch that restores the editor while the preview stays
+    // at the top still reads as "the viewport jumped back to the beginning", and a content clamp
+    // on one pane used to be propagated to the other as if it were a user scroll.
+    for (const [fileName, letter] of [
+      ['long-a', 'A'],
+      ['long-b', 'B'],
+    ] as const) {
+      const lines = [
+        `# ${letter}`,
+        ...Array.from({ length: 200 }, (_, i) => `${letter} line ${i + 1}`),
+      ]
+      writeFileSync(join(scratch, `${fileName}.md`), `${lines.join('\n')}\n`, 'utf-8')
+    }
+    await handle.page.evaluate(
+      async (files) => {
+        // e2e-arrange-hook: deterministic fixtures; tab titles and caret/viewport are asserted below
+        await window.api.documents.importMany(files)
+        // e2e-arrange-hook: refresh the sidebar after the fixture import
+        ;(window as any).__queryClient.invalidateQueries({ queryKey: ['documents'] })
+      },
+      [join(scratch, 'long-a.md'), join(scratch, 'long-b.md')],
+    )
+
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const a = findFixtureDoc(docs, 'long-a.md')
+    const b = findFixtureDoc(docs, 'long-b.md')
+    if (!a || !b) throw new Error('fixture documents are missing')
+    const docItem = (id: string) =>
+      handle.page.locator(`[data-testid="doc-item"][data-doc-id="${id}"]`)
+    await expect(docItem(a.id)).toBeVisible()
+    await expect(docItem(b.id)).toBeVisible()
+    await docItem(a.id).dblclick()
+    await docItem(b.id).dblclick()
+    const tabs = handle.page.getByTestId('tab-bar').getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    await handle.page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByRole('radio')
+      .nth(1)
+      .click()
+    const editor = handle.page.locator('.cm-content').first()
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+
+    const activeLine = handle.page.locator('.cm-activeLine').first()
+    // The two panes are linked by a ratio projection, so the user-visible contract after a switch
+    // is "the editor is back at ITS offset AND the preview shows the same region", not "the preview
+    // is at some specific pixel value": clicking a line also reveals the caret, which legitimately
+    // moves the editor and therefore the projection.
+    //
+    // Mutation record for this test (both mutations temporarily applied to the implementation,
+    // observed red, then restored): removing the preview's `markContentChanged` → "preview top A:
+    // expected > 100, received 0"; removing the write-then-verify loop → editor A 2475 vs 2546.
+    const expected: Record<string, { editor: number; caret: string }> = {}
+    for (const [index, label, wheelDelta] of [
+      [0, 'A', 2400],
+      [1, 'B', 3600],
+    ] as const) {
+      await tabs.nth(index).locator('span').first().click()
+      await expect(activeLine).toHaveText(new RegExp(`^(# )?${label}`))
+      // The preview parses asynchronously: parking before its content lands would find no
+      // scrollable pane and make the wheel gesture a no-op.
+      await expect(handle.page.locator('article.markdown-preview')).toContainText(`${label} line 1`)
+      // Park the caret FIRST (a body line near the top), then wheel the viewport deep: that is the
+      // user's state — the caret stays where it was while the viewport moves — and it makes the
+      // caret's own scrollIntoView fight the viewport restore, which is exactly the race that used
+      // to end with the viewport back at the top.
+      await handle.page
+        .locator('.cm-content .cm-line')
+        .filter({ hasText: `${label} line ` })
+        .nth(20)
+        .click()
+      const caret = ((await activeLine.textContent()) ?? '').trim()
+      // Guard against a vacuous baseline: the caret must be in the BODY, not on the heading line.
+      expect(caret, `parked caret ${label}`).toMatch(new RegExp(`^${label} line `))
+      // Different offsets per tab: two tabs parked at the SAME offset cannot tell a restore apart
+      // from a reset, and the clamp that used to zero the editor only shows when the outgoing tab
+      // was scrolled. Real wheel gestures drive the scroll pipeline exactly like a user's.
+      const box = await handle.page.locator('.cm-scroller').first().boundingBox()
+      if (!box) throw new Error('the editor pane is not visible')
+      await handle.page.mouse.move(box.x + 60, box.y + 60)
+      await handle.page.mouse.wheel(0, wheelDelta)
+      await handle.page.waitForTimeout(120)
+      const parked = await readPanes(handle.page)
+      expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
+      // Parked deep enough that "restored" and "back to the top" are unmistakably different.
+      expect(projectPreview(parked), `parked preview ${label}`).toBeGreaterThan(150)
+      expected[label] = { editor: parked.editor, caret }
+    }
+
+    for (let round = 0; round < 3; round += 1) {
+      for (const [index, label] of [
+        [0, 'A'],
+        [1, 'B'],
+      ] as const) {
+        await tabs.nth(index).locator('span').first().click()
+        await expect(activeLine).toHaveText(new RegExp(`^(# )?${label}`))
+        await expect(activeLine).toHaveText(expected[label].caret)
+        // Both panes are restored over several animation frames (per-tab editor offset, then the
+        // preview projection), so the settled end state is polled instead of sampled once.
+        await expect
+          .poll(async () => Math.round((await readPanes(handle.page)).editor), {
+            message: `editor ${label} round ${round}`,
+          })
+          .toBe(expected[label].editor)
+        await expect
+          .poll(
+            async () => {
+              const sample = await readPanes(handle.page)
+              return Math.abs(sample.preview - projectPreview(sample))
+            },
+            { message: `preview ${label} round ${round}` },
+          )
+          .toBeLessThanOrEqual(24)
+        // "Not back at the beginning" is the user-visible claim: the projection alone would also
+        // hold for a preview parked at 0 above a document whose own top is 0.
+        await expect
+          .poll(async () => (await readPanes(handle.page)).preview, {
+            message: `preview top ${label}`,
+          })
+          .toBeGreaterThan(100)
+        // Stability: content that lands after the switch (the preview parses asynchronously) must
+        // not drag either pane back to the top once the offsets are correct.
+        const stable = await handle.page.evaluate(async () => {
+          const ed = document.querySelector('.cm-scroller') as HTMLElement
+          let el: HTMLElement | null = document.querySelector('article.markdown-preview')
+          let pv: HTMLElement | null = null
+          for (let i = 0; i < 5 && el; i += 1) {
+            if (el.scrollHeight > el.clientHeight + 4) {
+              pv = el
+              break
+            }
+            el = el.parentElement
+          }
+          const out: Array<{ editor: number; preview: number }> = []
+          for (let i = 0; i < 24; i += 1) {
+            out.push({
+              editor: Math.round(ed.scrollTop),
+              preview: pv ? Math.round(pv.scrollTop) : -1,
+            })
+            await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+          }
+          return out
+        })
+        expect(
+          new Set(stable.map((sample) => sample.editor)),
+          `editor drift ${label} round ${round}`,
+        ).toEqual(new Set([expected[label].editor]))
+        // The preview may move by a pixel while its layout settles; it must not jump to the top.
+        for (const sample of stable) {
+          expect(sample.preview, `preview drift ${label} round ${round}`).toBeGreaterThan(100)
+        }
+      }
+    }
+  })
+
+  // Self-contained copies of the two documents the user actually reproduced with (the copies are
+  // committed under e2e/fixtures/tab-viewport so the spec never reads the live docs at runtime).
+  // The synthetic 200-line fixture above gives clean offsets; THIS case covers real headings,
+  // code fences and wrapped prose, whose preview layout lands at different times.
+  // Mutation record: removing the preview's `markContentChanged` made "real-doc preview top A"
+  // fail with 0 (expected > 100); the implementation was restored exactly afterwards.
+  test('real CONTEXT.md / CONTRIBUTING.md copies restore the caret and BOTH panes', async () => {
+    const fixtureDir = fileURLToPath(new URL('../fixtures/tab-viewport/', import.meta.url))
+    const names = ['context-doc.md', 'contributing-doc.md'] as const
+    for (const name of names) {
+      writeFileSync(join(scratch, name), readFileSync(join(fixtureDir, name)))
+    }
+    await handle.page.evaluate(
+      async (files) => {
+        // e2e-arrange-hook: deterministic fixture copies; tab titles and caret are asserted below
+        await window.api.documents.importMany(files)
+        // e2e-arrange-hook: refresh the sidebar after the fixture import
+        ;(window as any).__queryClient.invalidateQueries({ queryKey: ['documents'] })
+      },
+      names.map((name) => join(scratch, name)),
+    )
+
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const a = findFixtureDoc(docs, 'context-doc.md')
+    const b = findFixtureDoc(docs, 'contributing-doc.md')
+    if (!a || !b) throw new Error('real-document fixture copies are missing')
+    const docItem = (id: string) =>
+      handle.page.locator(`[data-testid="doc-item"][data-doc-id="${id}"]`)
+    await expect(docItem(a.id)).toBeVisible()
+    await expect(docItem(b.id)).toBeVisible()
+    await docItem(a.id).dblclick()
+    await docItem(b.id).dblclick()
+    const tabs = handle.page.getByTestId('tab-bar').getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    await handle.page
+      .getByRole('radiogroup', { name: 'View mode' })
+      .getByRole('radio')
+      .nth(1)
+      .click()
+    const activeLine = handle.page.locator('.cm-activeLine').first()
+    const expected: Record<string, { editor: number; caret: string }> = {}
+    for (const [index, label, caretLine, wheel] of [
+      [0, 'A', 6, 2400],
+      [1, 'B', 10, 3600],
+    ] as const) {
+      await tabs.nth(index).locator('span').first().click()
+      await expect(handle.page.locator('article.markdown-preview')).toContainText('MarkFlow')
+      // Click a BODY line in the visible top of the real document, then wheel the viewport deep —
+      // the user's exact arrangement (Q2: editor wheel + caret click).
+      await handle.page.locator('.cm-content .cm-line').nth(caretLine).click()
+      const caret = ((await activeLine.textContent()) ?? '').trim()
+      expect(caret, `parked caret ${label}`).not.toMatch(/^#/)
+      expect(caret.length, `parked caret ${label}`).toBeGreaterThan(3)
+      const box = await handle.page.locator('.cm-scroller').first().boundingBox()
+      if (!box) throw new Error('the editor pane is not visible')
+      await handle.page.mouse.move(box.x + 60, box.y + 60)
+      await handle.page.mouse.wheel(0, wheel)
+      await handle.page.waitForTimeout(150)
+      const parked = await readPanes(handle.page)
+      expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
+      expect(projectPreview(parked), `parked preview ${label}`).toBeGreaterThan(150)
+      expected[label] = { editor: parked.editor, caret }
+    }
+
+    for (let round = 0; round < 2; round += 1) {
+      for (const [index, label] of [
+        [0, 'A'],
+        [1, 'B'],
+      ] as const) {
+        await tabs.nth(index).locator('span').first().click()
+        await expect(activeLine).toHaveText(expected[label].caret)
+        await expect
+          .poll(async () => (await readPanes(handle.page)).editor, {
+            message: `real-doc editor ${label} round ${round}`,
+          })
+          .toBe(expected[label].editor)
+        await expect
+          .poll(
+            async () => {
+              const sample = await readPanes(handle.page)
+              return Math.abs(sample.preview - projectPreview(sample))
+            },
+            { message: `real-doc preview ${label} round ${round}` },
+          )
+          .toBeLessThanOrEqual(24)
+        await expect
+          .poll(async () => (await readPanes(handle.page)).preview, {
+            message: `real-doc preview top ${label}`,
+          })
+          .toBeGreaterThan(100)
+      }
+    }
   })
 
   test('opening a workspace opens only the first Markdown file as a tab', async () => {
@@ -167,16 +570,21 @@ test.describe('document tabs', () => {
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
     const tabBar = handle.page.getByTestId('tab-bar')
     await expect(tabBar.getByRole('tab')).toHaveCount(1)
-    // Put the caret somewhere specific: the link navigation must capture it into the source
-    // entry so Back can restore the position (ADR-0042 §2). The position mapping itself is
-    // locked by src/renderer/src/store/navigationHistory.test.ts.
+    // Put the caret on the blank second line so a reset to offset 0 is observable: the link
+    // navigation must capture it into the source entry so Back can restore it (ADR-0042 §2).
+    // The position mapping itself is locked by navigationHistory.test.ts.
     await handle.page.locator('.cm-content').first().click()
+    await handle.page.keyboard.press('ArrowDown')
+    const caret = handle.page.locator('.cm-activeLine').first()
+    await expect(caret).toHaveText('')
+
     await handle.page.locator('article.markdown-preview a[href="b.md"]').click()
     await expect(tabBar.getByRole('tab').first()).toContainText(b.title)
 
     await handle.page.getByTestId('nav-back-btn').click()
     await expect(tabBar.getByRole('tab').first()).toContainText(a.title)
     await expect(tabBar.getByRole('tab')).toHaveCount(1)
+    await expect(caret).toHaveText('')
   })
 
   test('ADR-0042: closing the active tab keeps its right neighbour active', async () => {

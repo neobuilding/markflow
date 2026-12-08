@@ -813,6 +813,51 @@ describe('useUIStore — selector-scoped subscriptions', () => {
   })
 })
 
+// ADR-0042 §2: an explicit jump owns the viewport. A search hit / history replay positions the
+// caret and scrolls it into view; if a remembered per-tab offset for the SAME document were
+// restored on top of it, the jump would land on the wrong line.
+describe('useUIStore — an explicit jump owns the viewport (ADR-0042 §2)', () => {
+  beforeEach(() => {
+    useTabsStore.getState().reset()
+    const s = useUIStore.getState()
+    s.setPrinting(false)
+    s.setExporting(false)
+    s.setExportOpen(false)
+    s.setSaving(false)
+    s.setDirty(false)
+    s.setPendingMatch(null)
+    s.setPendingScrollTop(null)
+    ;(window as unknown as { api: unknown }).api = {
+      documents: { get: vi.fn(async () => null) },
+    }
+  })
+
+  it('openDocumentAt drops a remembered viewport for the same document', async () => {
+    // The target tab is already ACTIVE, so activating it again is a no-op (ADR-0042: re-activating
+    // the active tab restores nothing). The remembered offset must therefore be dropped by the
+    // jump itself, not by the tab activation.
+    const tabId = useTabsStore.getState().openTab('b', { tabId: 'b' })
+    expect(useTabsStore.getState().activeTabId).toBe(tabId)
+    useUIStore.getState().setPendingScrollTop({ id: 'b', top: 1200 })
+
+    await expect(useUIStore.getState().openDocumentAt('b', 10, 13)).resolves.toBe(true)
+
+    expect(useUIStore.getState().pendingMatch).toEqual({ id: 'b', start: 10, end: 13 })
+    expect(useUIStore.getState().pendingScrollTop).toBeNull()
+  })
+
+  it('openDocumentAt keeps a pending viewport that belongs to another document', async () => {
+    useTabsStore.getState().openTab('b', { tabId: 'b' })
+    useUIStore.getState().setPendingScrollTop({ id: 'other', top: 1200 })
+
+    await expect(useUIStore.getState().openDocumentAt('b', 10, 13)).resolves.toBe(true)
+
+    // Only the SAME document's offset conflicts with the jump: a pending offset for a different
+    // document is ignored by the editor anyway (it is consumed per document id).
+    expect(useUIStore.getState().pendingScrollTop).toEqual({ id: 'other', top: 1200 })
+  })
+})
+
 // The theme entry (ADR-0028): a three-way choice — light / dark / follow the system — defaulting
 // to the system preference, resolved live against the OS.
 describe('useUIStore theme', () => {

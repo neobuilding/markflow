@@ -249,6 +249,19 @@ interface UIState {
   editorSelection: { start: number; end: number } | null
   setEditorSelection: (range: { start: number; end: number } | null) => void
 
+  // Tab switching (ADR-0042 amendment): the viewport scroll offset of the ONE shared CodeMirror
+  // view. Restoring only the selection scrolls the caret into view but does NOT reproduce where
+  // the user had scrolled, so tabs also mirror/restore scrollTop. Navigation history deliberately
+  // does NOT record scroll; this is per-tab view state, not a history entry.
+  editorScrollTop: number | null
+  setEditorScrollTop: (top: number | null) => void
+  // Synchronous capture at tab-activation time. `scroll` events are delivered after the user's
+  // next click, so the mirror alone can be one gesture behind; the live view owns the truth.
+  editorScrollTopReader: (() => number) | null
+  setEditorScrollTopReader: (reader: (() => number) | null) => void
+  pendingScrollTop: { id: string; top: number } | null
+  setPendingScrollTop: (pending: { id: string; top: number } | null) => void
+
   // ─── Unsaved buffer registry (ADR-0023) ─────────────────────────────────────────────────
   //
   // The main process cannot discover unsaved edits: its store holds the bytes last read from
@@ -459,6 +472,9 @@ export const useUIStore = create<UIState>((set, get) => ({
     // Publish the jump target synchronously: the editor consumes it as soon as content loads,
     // without waiting for the async document lookup used for the history entry.
     set({ pendingMatch: { id, start, end } })
+    // The hit owns the viewport as well: its scrollIntoView must show the hit, so a remembered
+    // per-tab offset for the same document must not be restored on top of it.
+    if (get().pendingScrollTop?.id === id) set({ pendingScrollTop: null })
     const tabs = useTabsStore.getState()
     ;(getHistory(tabs.activeTabId) ?? useNavigationHistory)
       .getState()
@@ -580,6 +596,9 @@ export const useUIStore = create<UIState>((set, get) => ({
       isNewUnsaved: false,
       dirty: false,
       pendingMatch: null,
+      editorScrollTop: null,
+      editorScrollTopReader: null,
+      pendingScrollTop: null,
       unsavedBuffers: {},
       documentStateRevision: s.documentStateRevision + 1,
       sidebarView: 'files',
@@ -628,6 +647,13 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   editorSelection: null,
   setEditorSelection: (range) => set({ editorSelection: range }),
+
+  editorScrollTop: null,
+  setEditorScrollTop: (top) => set({ editorScrollTop: top }),
+  editorScrollTopReader: null,
+  setEditorScrollTopReader: (reader) => set({ editorScrollTopReader: reader }),
+  pendingScrollTop: null,
+  setPendingScrollTop: (pending) => set({ pendingScrollTop: pending }),
 
   unsavedBuffers: {},
   documentStateRevision: 0,

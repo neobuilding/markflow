@@ -13,6 +13,11 @@ describe('tabs store (ADR-0040)', () => {
       editable: false,
       isNewUnsaved: false,
       dirty: false,
+      editorSelection: null,
+      pendingMatch: null,
+      editorScrollTop: null,
+      editorScrollTopReader: null,
+      pendingScrollTop: null,
       unsavedBuffers: {},
     })
   })
@@ -146,6 +151,178 @@ describe('tabs store (ADR-0040)', () => {
     expect(useUIStore.getState().editable).toBe(true)
     useTabsStore.getState().updateTab('missing', { title: 'X' })
     expect(useUIStore.getState().activeDocumentTitle).toBe('renamed.md')
+  })
+
+  describe('per-tab editing position', () => {
+    it('remembers the caret on leaving a tab and restores it when that tab opens again', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+
+      store.activateTab('a')
+      expect(useTabsStore.getState().editorPositions).toEqual({})
+      expect(useUIStore.getState().pendingMatch).toBeNull()
+
+      useUIStore.setState({ editorSelection: { start: 9, end: 9 } })
+      store.activateTab('a')
+      // Re-activating the already-active tab must not consume the caret it just mirrored.
+      expect(useUIStore.getState().pendingMatch).toBeNull()
+
+      store.activateTab('b')
+      expect(useTabsStore.getState().editorPositions).toEqual({ a: { start: 9, end: 9 } })
+      expect(useUIStore.getState().pendingMatch).toBeNull()
+
+      useUIStore.setState({ editorSelection: { start: 3, end: 4 } })
+      store.activateTab('a')
+      expect(useTabsStore.getState().editorPositions).toEqual({
+        a: { start: 9, end: 9 },
+        b: { start: 3, end: 4 },
+      })
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 9, end: 9 })
+    })
+
+    it('remembers the viewport per tab and restores it on activation', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('a')
+      // The live reader wins over the async scroll mirror, which can be one gesture behind.
+      useUIStore.setState({ editorScrollTop: 100, editorScrollTopReader: () => 3659 })
+
+      store.activateTab('b')
+      expect(useTabsStore.getState().editorScrollPositions).toEqual({ a: 3659 })
+      expect(useUIStore.getState().pendingScrollTop).toBeNull()
+
+      useUIStore.setState({ editorScrollTop: 0, editorScrollTopReader: null })
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingScrollTop).toEqual({ id: 'doc-a', top: 3659 })
+    })
+
+    it('does not overwrite an explicit jump waiting for the target document', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('b')
+      useUIStore.setState({
+        editorSelection: null,
+        pendingMatch: { id: 'doc-a', start: 12, end: 12 },
+        pendingScrollTop: { id: 'doc-a', top: 88 },
+      })
+      useTabsStore.setState({
+        editorPositions: { a: { start: 2, end: 2 } },
+        editorScrollPositions: { a: 44 },
+      })
+
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 12, end: 12 })
+      expect(useUIStore.getState().pendingScrollTop).toEqual({ id: 'doc-a', top: 88 })
+    })
+
+    it('drops a pending jump owned by another document when activating a tab', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('b')
+      useUIStore.setState({
+        editorSelection: null,
+        pendingMatch: { id: 'doc-closed', start: 12, end: 12 },
+        pendingScrollTop: { id: 'doc-closed', top: 999 },
+      })
+      useTabsStore.setState({
+        editorPositions: { a: { start: 5, end: 5 } },
+        editorScrollPositions: { a: 33 },
+      })
+
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 5, end: 5 })
+      expect(useUIStore.getState().pendingScrollTop).toEqual({ id: 'doc-a', top: 33 })
+    })
+
+    it('drops remembered positions when tabs close, change document or reset', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a')
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      useTabsStore.setState({
+        editorPositions: { a: { start: 1, end: 1 }, b: { start: 2, end: 2 } },
+      })
+
+      store.closeTab('a')
+      expect(useTabsStore.getState().editorPositions).toEqual({ b: { start: 2, end: 2 } })
+      store.replaceDocument('b', 'doc-new')
+      expect(useTabsStore.getState().editorPositions).toEqual({})
+
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      useTabsStore.setState({
+        editorPositions: { a: { start: 1, end: 1 }, b: { start: 2, end: 2 } },
+      })
+      store.removeTabs(['a'])
+      expect(useTabsStore.getState().editorPositions).toEqual({ b: { start: 2, end: 2 } })
+      store.reset()
+      expect(useTabsStore.getState().editorPositions).toEqual({})
+    })
+
+    it('does not restore a remembered position when the active tab is re-activated', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('a')
+      useUIStore.setState({ editorSelection: { start: 20, end: 20 } })
+      store.activateTab('b')
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 20, end: 20 })
+
+      // The user keeps editing in A; clicking A again must not yank the caret back to 20.
+      // The editor consumed the pending match in the meantime, so nothing may be restored now.
+      useUIStore.setState({ pendingMatch: null, editorSelection: { start: 7, end: 7 } })
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toBeNull()
+    })
+
+    it('leaves the viewport to an explicit jump instead of the remembered offset', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('a')
+      useUIStore.setState({ editorScrollTop: 500, editorScrollTopReader: () => 500 })
+      store.activateTab('b')
+      expect(useTabsStore.getState().editorScrollPositions).toEqual({ a: 500 })
+
+      // A search hit owns the caret AND the viewport: its scrollIntoView must show the hit, so
+      // the offset the user left in that tab must not be restored on top of it (ADR-0042 §2).
+      useUIStore.setState({ pendingMatch: { id: 'doc-a', start: 3, end: 3 } })
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 3, end: 3 })
+      expect(useUIStore.getState().pendingScrollTop).toBeNull()
+    })
+
+    it('restores the neighbour position when the active tab is closed', () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { activate: false })
+      store.openTabWithId('b', 'doc-b', { activate: false })
+      store.activateTab('a')
+      useUIStore.setState({ editorSelection: { start: 9, end: 9 } })
+      store.activateTab('b')
+      useUIStore.setState({ editorSelection: { start: 4, end: 4 } })
+      store.activateTab('a')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-a', start: 9, end: 9 })
+
+      store.closeTab('a')
+      expect(useUIStore.getState().activeDocumentId).toBe('doc-b')
+      expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-b', start: 4, end: 4 })
+    })
+
+    it('drops the view state of a replaced preview tab', () => {
+      const store = useTabsStore.getState()
+      const previewId = store.openTab('doc-a', { preview: true })
+      useTabsStore.setState({
+        editorPositions: { [previewId]: { start: 6, end: 6 } },
+        editorScrollPositions: { [previewId]: 120 },
+      })
+
+      store.openTab('doc-b', { preview: true })
+      expect(useTabsStore.getState().editorPositions).toEqual({})
+      expect(useTabsStore.getState().editorScrollPositions).toEqual({})
+    })
   })
 
   describe('ADR-0041 preview slot', () => {

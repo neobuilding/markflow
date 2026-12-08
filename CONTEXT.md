@@ -85,6 +85,11 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
 - **Tab (标签页)** — one open document in a window's tab strip, keyed by a stable `id` that survives
   workspace re-import and cross-window moves; it owns a draft (body + title). All tabs in a window
   share the window's workspace root, document store, and global navigation history (ADR-0040/0042).
+- **Tab editing position (标签编辑位置)** — the caret range and editor viewport offset remembered
+  for a tab while another tab is active, so reactivation returns the reader to the same place. In
+  split mode the rendered pane shows the same region as the editor; neither value is part of
+  navigation history. An explicit jump (search hit, history replay) deliberately overrides the
+  remembered viewport. Positions belonging to a closed or replaced document are discarded with it.
 - **Preview tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
   new preview closes the previous one; editing it, double-clicking it, pinning it, or moving it makes
   it non-preview. Rendered Markdown links open in this slot without pinning their source: an

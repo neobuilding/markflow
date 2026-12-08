@@ -36,7 +36,14 @@ vi.mock('../../lib/exportStore', () => {
   }
 })
 vi.mock('../../lib/scrollSync', () => ({
-  scrollSync: { register: () => {}, unregister: () => {} },
+  // The pane never lays out in jsdom, so the controller is stubbed: its contract is covered by
+  // lib/scrollSync.test.ts and by the split-view e2e, not by this component test.
+  scrollSync: {
+    register: () => {},
+    unregister: () => {},
+    markContentChanged: () => {},
+    realign: () => {},
+  },
 }))
 vi.mock('mermaid', () => ({
   default: {

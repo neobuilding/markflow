@@ -155,6 +155,17 @@ it('jumps the editor to a pending search hit and then clears it (Phase 4)', asyn
   await waitFor(() => expect(useUIStore.getState().pendingMatch).toBeNull())
 })
 
+it('ignores a pending jump that belongs to a different document', async () => {
+  // A closed tab's pending offset must not move this document's caret, even if the offset happens
+  // to be valid in both files (ADR-0042: a position belongs to one document).
+  useUIStore.getState().setPendingMatch({ id: 'closed-doc', start: 2, end: 3 })
+  mount()
+  await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('# A'))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)
+  expect(view?.state.selection.main.from).toBe(0)
+  expect(useUIStore.getState().pendingMatch).toEqual({ id: 'closed-doc', start: 2, end: 3 })
+})
+
 it('never feeds the PREVIOUS document draft to the editor mid-switch', () => {
   // activeDocumentId flips synchronously on a sidebar switch, but useDocument() can still
   // return the previous record (stale react-query cache / in-flight refetch) and

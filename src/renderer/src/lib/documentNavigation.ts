@@ -135,6 +135,11 @@ export async function navigateToPath(
       })
     } else if (options.position) {
       useUIStore.getState().setPendingMatch({ id: activeDoc.id, ...options.position })
+      // An explicit jump owns the viewport as well: its scrollIntoView has to bring the target
+      // into view, so a remembered per-tab offset must not be restored on top of it.
+      if (useUIStore.getState().pendingScrollTop?.id === activeDoc.id) {
+        useUIStore.getState().setPendingScrollTop(null)
+      }
     }
     useUIStore.getState().setDirty(false)
     useUIStore.getState().bumpDocumentState()

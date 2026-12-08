@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 import {
-  findTabIndexById,
   findTabByDocumentId,
   moveTabInList,
   openTabInList,
@@ -12,6 +11,7 @@ import {
   type Tab,
 } from '../lib/tabList'
 import { disposeHistory } from './tabHistory'
+import type { EditorPosition } from './navigationHistory'
 import { useUIStore } from './ui'
 
 // ADR-0040 renderer-owned tab list + ADR-0041 single preview slot. `activeTabId` is the source
@@ -19,6 +19,14 @@ import { useUIStore } from './ui'
 // `activeDocumentId` / `activeDocumentTitle` / `editable` / `isNewUnsaved` / `dirty` in ui.ts are
 // mirrors written by `activateTab` so existing readers need no change. A tab is a preview iff its
 // id equals `previewTabId`; pinned state is never stored twice on the tab itself.
+//
+// `editorPositions` is the per-tab editing position (ADR-0042's character range). CodeMirror has
+// ONE view for all tabs, so leaving a tab must remember where the caret was before the sync effect
+// overwrites the view with the next document; activating it again feeds that range back through
+// the existing `pendingMatch` restore path. `editorScrollPositions` is the companion viewport
+// offset: restoring only the caret scrolls it into view but does NOT reproduce the previous
+// viewport (measured: the visible first line drifted by 12 lines). Scroll is per-tab view state,
+// never a navigation-history entry (ADR-0042 §2). Undo history stays shared (ADR-0040 §4).
 
 export type { Tab } from '../lib/tabList'
 
@@ -26,6 +34,8 @@ export interface TabsState {
   tabs: Tab[]
   activeTabId: string | null
   previewTabId: string | null
+  editorPositions: Record<string, EditorPosition>
+  editorScrollPositions: Record<string, number>
 
   openTab: (documentId: string, options?: OpenTabOptions) => string
   openTabWithId: (tabId: string, documentId: string, options?: OpenTabOptions) => string
@@ -56,6 +66,17 @@ function mirrorActiveTab(tab: Tab | undefined): void {
   ui.setEditable(tab.editable)
   ui.setIsNewUnsaved(tab.isNewUnsaved)
   ui.setDirty(ui.isTabDirty(tab.documentId))
+}
+
+/**
+ * Drop the view state of tabs that are gone: a closed tab, a replaced document, or a preview slot
+ * that another document took over. The state is keyed by tab id, so keeping it would let a later
+ * tab with the same id inherit another document's caret and viewport.
+ */
+function withoutTabState<T>(positions: Record<string, T>, tabIds: string[]): Record<string, T> {
+  const next = { ...positions }
+  for (const id of tabIds) delete next[id]
+  return next
 }
 
 /**
@@ -94,11 +115,15 @@ export const useTabsStore = create<TabsState>((set, get) => {
 
     let tabs = state.tabs
     let previewTabId = state.previewTabId
+    const removedTabIds: string[] = []
     if (options.preview === true && state.previewTabId) {
       const previous = tabs.find((tab) => tab.id === state.previewTabId)
       if (previous) {
         if (disposeReplacedPreview(previous)) {
           tabs = removeTabFromList(tabs, previous.id).tabs
+          // The replaced preview is gone: its view state must go with it, otherwise a later tab
+          // that reuses the id would inherit a caret and a viewport from another document.
+          removedTabIds.push(previous.id)
         } else {
           // Exception path: an unexpectedly dirty preview becomes pinned and survives.
           previewTabId = null
@@ -108,7 +133,12 @@ export const useTabsStore = create<TabsState>((set, get) => {
     const opened = openTabInList(tabs, documentId, { ...options, tabId: tabId ?? options.tabId })
     tabs = opened.tabs
     if (options.preview === true) previewTabId = opened.tabId
-    set({ tabs, previewTabId })
+    set({
+      tabs,
+      previewTabId,
+      editorPositions: withoutTabState(get().editorPositions, removedTabIds),
+      editorScrollPositions: withoutTabState(get().editorScrollPositions, removedTabIds),
+    })
     if (options.preview === true && useUIStore.getState().isTabDirty(documentId)) {
       // Restored drafts are permanent: a tab that is already dirty must not be replaceable.
       set({ previewTabId: null })
@@ -121,16 +151,55 @@ export const useTabsStore = create<TabsState>((set, get) => {
     tabs: [],
     activeTabId: null,
     previewTabId: null,
+    editorPositions: {},
+    editorScrollPositions: {},
 
     openTab: (documentId, options = {}) => openDocument(documentId, undefined, options),
 
     openTabWithId: (tabId, documentId, options = {}) => openDocument(documentId, tabId, options),
 
     activateTab: (tabId) => {
-      const { tabs } = get()
-      if (findTabIndexById(tabs, tabId) < 0) return
-      set({ activeTabId: tabId })
-      mirrorActiveTab(tabs.find((tab) => tab.id === tabId))
+      const { tabs, activeTabId, editorPositions, editorScrollPositions } = get()
+      const tab = tabs.find((item) => item.id === tabId)
+      if (!tab) return
+      // Re-activating the ALREADY active tab changes nothing: restoring the remembered position
+      // here would drag the caret back to where the user was when they LAST left the tab, which
+      // reads as a random jump after they kept editing. It also keeps an explicit jump that is
+      // still pending for this document (a search hit in the open file).
+      if (activeTabId === tabId) {
+        mirrorActiveTab(tab)
+        return
+      }
+      const ui = useUIStore.getState()
+      const positions = { ...editorPositions }
+      const scrolls = { ...editorScrollPositions }
+      // Capture BEFORE the new document is rendered: the editor's sync effect rewrites the
+      // shared view's selection and scroll position as soon as the target document arrives.
+      if (activeTabId) {
+        if (ui.editorSelection) positions[activeTabId] = { ...ui.editorSelection }
+        // The scroll event mirror can be one gesture behind; ask the live view for the truth.
+        const outgoingTop = ui.editorScrollTopReader?.() ?? ui.editorScrollTop
+        if (outgoingTop !== null) scrolls[activeTabId] = outgoingTop
+      }
+      set({ activeTabId: tabId, editorPositions: positions, editorScrollPositions: scrolls })
+      mirrorActiveTab(tab)
+      // A pending jump belongs to ONE document (ADR-0042). Activating another document drops it:
+      // otherwise a stale offset (e.g. from a closed tab) could later move this tab's caret, or
+      // block the remembered position below. An explicit jump for THIS document still wins.
+      const pending = ui.pendingMatch?.id === tab.documentId ? ui.pendingMatch : null
+      if (pending !== ui.pendingMatch) ui.setPendingMatch(null)
+      const pendingScroll = ui.pendingScrollTop?.id === tab.documentId ? ui.pendingScrollTop : null
+      if (pendingScroll !== ui.pendingScrollTop) ui.setPendingScrollTop(null)
+      const remembered = positions[tabId]
+      if (remembered && !pending) {
+        ui.setPendingMatch({ id: tab.documentId, ...remembered })
+      }
+      const rememberedScroll = scrolls[tabId]
+      // An explicit jump owns the viewport as well: its scrollIntoView has to bring the hit into
+      // view, so the offset the user left in that tab must not be restored on top of it.
+      if (typeof rememberedScroll === 'number' && !pending && !pendingScroll) {
+        ui.setPendingScrollTop({ id: tab.documentId, top: rememberedScroll })
+      }
     },
 
     pinTab: (tabId) => {
@@ -145,22 +214,35 @@ export const useTabsStore = create<TabsState>((set, get) => {
     },
 
     closeTab: (tabId) => {
-      const { tabs, activeTabId, previewTabId } = get()
+      const { tabs, activeTabId, previewTabId, editorPositions, editorScrollPositions } = get()
       const { tabs: next, removedIndex, nextActiveId } = removeTabFromList(tabs, tabId)
       if (removedIndex < 0) return
       set({
         tabs: next,
-        activeTabId: activeTabId === tabId ? nextActiveId : activeTabId,
+        // The active id is cleared first: activateTab() captures the OUTGOING tab's view state,
+        // and the closed tab must not contribute a stale position to the neighbour.
+        activeTabId: activeTabId === tabId ? null : activeTabId,
         previewTabId: previewTabId === tabId ? null : previewTabId,
+        editorPositions: withoutTabState(editorPositions, [tabId]),
+        editorScrollPositions: withoutTabState(editorScrollPositions, [tabId]),
       })
       if (activeTabId === tabId) {
-        mirrorActiveTab(next.find((tab) => tab.id === nextActiveId))
+        // Closing the active tab switches documents too, so the neighbour's remembered caret and
+        // viewport come back instead of resetting to the top of the document.
+        if (nextActiveId) get().activateTab(nextActiveId)
+        else mirrorActiveTab(undefined)
       }
     },
 
     replaceDocument: (tabId, newDocumentId) => {
-      const tabs = replaceDocumentInList(get().tabs, tabId, newDocumentId)
-      set({ tabs })
+      const { tabs: previousTabs, editorPositions, editorScrollPositions } = get()
+      const tabs = replaceDocumentInList(previousTabs, tabId, newDocumentId)
+      // A preview slot that changes document must not inherit the previous document's view state.
+      set({
+        tabs,
+        editorPositions: withoutTabState(editorPositions, [tabId]),
+        editorScrollPositions: withoutTabState(editorScrollPositions, [tabId]),
+      })
       if (get().activeTabId === tabId) {
         const ui = useUIStore.getState()
         ui.setActiveDocumentId(newDocumentId)
@@ -178,12 +260,14 @@ export const useTabsStore = create<TabsState>((set, get) => {
     },
 
     removeTabs: (tabIds) => {
-      const { tabs, activeTabId, previewTabId } = get()
+      const { tabs, activeTabId, previewTabId, editorPositions, editorScrollPositions } = get()
       const next = removeTabsFromList(tabs, tabIds)
       set({
         tabs: next,
         activeTabId: activeTabId && tabIds.includes(activeTabId) ? null : activeTabId,
         previewTabId: previewTabId && tabIds.includes(previewTabId) ? null : previewTabId,
+        editorPositions: withoutTabState(editorPositions, tabIds),
+        editorScrollPositions: withoutTabState(editorScrollPositions, tabIds),
       })
       if (activeTabId && tabIds.includes(activeTabId)) mirrorActiveTab(undefined)
     },
@@ -198,7 +282,13 @@ export const useTabsStore = create<TabsState>((set, get) => {
     },
 
     reset: () => {
-      set({ tabs: [], activeTabId: null, previewTabId: null })
+      set({
+        tabs: [],
+        activeTabId: null,
+        previewTabId: null,
+        editorPositions: {},
+        editorScrollPositions: {},
+      })
       mirrorActiveTab(undefined)
     },
   }

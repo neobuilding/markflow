@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor, cleanup, fireEvent, act } from '@testing-library/react'
+import { useCallback, useMemo } from 'react'
 import { EditorView } from '@codemirror/view'
 import { setSearchQuery, SearchQuery } from '@codemirror/search'
 import { undo, undoDepth } from '@codemirror/commands'
 import { MarkdownEditor } from './MarkdownEditor'
 import { useUIStore } from '../../store/ui'
+import { useTabsStore } from '../../store/tabs'
 import { formatShortcut } from '../../lib/utils'
 import { FORMAT_SHORTCUTS } from '../../lib/format-shortcuts'
 import '../../i18n'
@@ -237,6 +239,28 @@ describe('MarkdownEditor', () => {
     })
     // The offset has been consumed so the store can clear it.
     expect(onConsumeSelection).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a consumed caret when the same document is re-applied afterwards', async () => {
+    const consume = vi.fn()
+    const content = '# A\r\n\r\nbody'
+    const editor = (selectionOffset: { from: number; to: number } | null) => (
+      <MarkdownEditor
+        content={content}
+        docId="d1"
+        onChange={() => {}}
+        selectionOffset={selectionOffset}
+        onConsumeSelection={consume}
+      />
+    )
+    const { rerender } = render(editor({ from: 6, to: 6 }))
+    const view = getView()
+    await waitFor(() => expect(view.state.selection.main.from).toBe(6))
+
+    // Consuming the jump clears the store's pendingMatch. The incoming content still uses CRLF
+    // while CodeMirror holds normalized LF, so the sync effect re-applies the SAME document.
+    rerender(editor(null))
+    expect(view.state.selection.main.from).toBe(6)
   })
 
   it('does not jump (and does not consume) while the document is still loading (empty content)', async () => {
@@ -647,5 +671,140 @@ describe('MarkdownEditor context menu', () => {
     const sel = view.state.selection.main
     expect(sel.empty).toBe(true)
     expect(sel.head).toBe(before + 2) // before.length === 2 for '**'
+  })
+})
+
+describe('editor position across tab switches', () => {
+  it('clears the editor mirrors when the editor unmounts', () => {
+    const { unmount } = render(<MarkdownEditor content="# Hello" docId="d1" onChange={() => {}} />)
+    act(() => getView().dispatch({ selection: { anchor: 3, head: 3 } }))
+    expect(useUIStore.getState().editorSelection).toEqual({ start: 3, end: 3 })
+
+    // Preview-only mode unmounts the editor. Its mirrors described the document that was open,
+    // so they must not be captured as the next document's position (ADR-0042 §2).
+    unmount()
+    expect(useUIStore.getState().editorSelection).toBeNull()
+    expect(useUIStore.getState().editorScrollTop).toBeNull()
+  })
+
+  const CONTENT = { 'doc-a': 'AAAA BBBB\nCCCC DDDD', 'doc-b': 'BBBB CCCC DDDD' }
+
+  beforeEach(() => {
+    useTabsStore.getState().reset()
+    useUIStore.setState({
+      pendingMatch: null,
+      editorSelection: null,
+      editorScrollTop: null,
+      pendingScrollTop: null,
+    })
+  })
+
+  // Mirrors EditorPane's content/selectionOffset wiring without the query/providers, so the
+  // seam stays "real tabs store + real CodeMirror view".
+  function TabbedEditor() {
+    const docId = useUIStore((s) => s.activeDocumentId)
+    const pendingMatch = useUIStore((s) => s.pendingMatch)
+    const selectionOffset = useMemo(
+      () => (pendingMatch ? { from: pendingMatch.start, to: pendingMatch.end } : null),
+      [pendingMatch],
+    )
+    const consume = useCallback(() => useUIStore.getState().setPendingMatch(null), [])
+    return (
+      <MarkdownEditor
+        content={docId ? (CONTENT[docId as keyof typeof CONTENT] ?? '') : ''}
+        docId={docId ?? ''}
+        onChange={() => {}}
+        selectionOffset={selectionOffset}
+        onConsumeSelection={consume}
+      />
+    )
+  }
+
+  it('restores the caret in a tab after switching away and back', async () => {
+    const tabs = useTabsStore.getState()
+    tabs.openTabWithId('tab-a', 'doc-a', { activate: false })
+    tabs.openTabWithId('tab-b', 'doc-b', { activate: false })
+    act(() => tabs.activateTab('tab-a'))
+    render(<TabbedEditor />)
+
+    const view = getView()
+    act(() => view.dispatch({ selection: { anchor: 9, head: 9 } }))
+    expect(view.state.selection.main.from).toBe(9)
+    expect(useUIStore.getState().editorSelection).toEqual({ start: 9, end: 9 })
+
+    // Positive assertion: the switch really reached the other document, so the final caret
+    // check cannot pass just because the editor never changed tabs.
+    act(() => useTabsStore.getState().activateTab('tab-b'))
+    await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-b']))
+
+    act(() => useTabsStore.getState().activateTab('tab-a'))
+    await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-a']))
+    expect(getView().state.selection.main.from).toBe(9)
+    expect(getView().state.selection.main.to).toBe(9)
+  })
+
+  it('keeps a separate caret for each tab across repeated switches', async () => {
+    const tabs = useTabsStore.getState()
+    tabs.openTabWithId('tab-a', 'doc-a', { activate: false })
+    tabs.openTabWithId('tab-b', 'doc-b', { activate: false })
+    act(() => tabs.activateTab('tab-a'))
+    render(<TabbedEditor />)
+
+    act(() => getView().dispatch({ selection: { anchor: 9, head: 9 } }))
+    act(() => useTabsStore.getState().activateTab('tab-b'))
+    await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-b']))
+    act(() => getView().dispatch({ selection: { anchor: 4, head: 4 } }))
+
+    for (let round = 0; round < 2; round += 1) {
+      act(() => useTabsStore.getState().activateTab('tab-a'))
+      await waitFor(() => {
+        expect(getView().state.doc.toString()).toBe(CONTENT['doc-a'])
+        expect(getView().state.selection.main.from).toBe(9)
+      })
+      act(() => useTabsStore.getState().activateTab('tab-b'))
+      await waitFor(() => {
+        expect(getView().state.doc.toString()).toBe(CONTENT['doc-b'])
+        expect(getView().state.selection.main.from).toBe(4)
+      })
+    }
+  })
+
+  it('opens a tab with no remembered caret at the document start', async () => {
+    const tabs = useTabsStore.getState()
+    tabs.openTabWithId('tab-a', 'doc-a', { activate: false })
+    tabs.openTabWithId('tab-b', 'doc-b', { activate: false })
+    act(() => tabs.activateTab('tab-a'))
+    render(<TabbedEditor />)
+
+    act(() => useTabsStore.getState().activateTab('tab-b'))
+    await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-b']))
+    expect(getView().state.selection.main.from).toBe(0)
+    expect(useUIStore.getState().pendingMatch).toBeNull()
+  })
+
+  it('restores the remembered viewport after switching back', async () => {
+    const tabs = useTabsStore.getState()
+    tabs.openTabWithId('tab-a', 'doc-a', { activate: false })
+    tabs.openTabWithId('tab-b', 'doc-b', { activate: false })
+    act(() => tabs.activateTab('tab-a'))
+    render(<TabbedEditor />)
+
+    act(() =>
+      useUIStore.setState({
+        editorSelection: { start: 5, end: 5 },
+        editorScrollTop: 100,
+        editorScrollTopReader: () => 240,
+      }),
+    )
+    act(() => useTabsStore.getState().activateTab('tab-b'))
+    await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-b']))
+    act(() => useUIStore.setState({ editorScrollTop: 0 }))
+
+    act(() => useTabsStore.getState().activateTab('tab-a'))
+    await waitFor(() => {
+      expect(getView().state.doc.toString()).toBe(CONTENT['doc-a'])
+      expect(useUIStore.getState().pendingScrollTop).toBeNull()
+    })
+    expect(getView().scrollDOM.scrollTop).toBe(240)
   })
 })

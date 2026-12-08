@@ -357,6 +357,26 @@ describe('documentNavigation', () => {
     expect(useUIStore.getState().pendingMatch).toEqual({ id: 'existing', start: 3, end: 7 })
   })
 
+  it('ADR-0042: replaying an entry lets the jump own the viewport of the target tab', async () => {
+    api.documents.list.mockResolvedValue([doc('existing', 'C:/notes/a.md')])
+    // The replay target is a tab that is NOT the active one and still carries a remembered
+    // viewport: activating it restores that offset, which would scroll the document AWAY from
+    // the position the replay is supposed to restore (ADR-0042 §2).
+    useTabsStore.getState().openTab('existing', { tabId: 'tab-a' })
+    useTabsStore.getState().openTab('other', { tabId: 'tab-b' })
+    useTabsStore.setState({ editorScrollPositions: { 'tab-a': 500 } })
+    seedHistory(
+      'tab-b',
+      [{ path: 'C:/notes/a.md', tabId: 'tab-a', position: { start: 3, end: 7 } }],
+      0,
+    )
+
+    await expect(moveToHistoryIndex(0)).resolves.toBe(true)
+
+    expect(useUIStore.getState().pendingMatch).toEqual({ id: 'existing', start: 3, end: 7 })
+    expect(useUIStore.getState().pendingScrollTop).toBeNull()
+  })
+
   it('replays an external-keep entry in place, without switching the workspace', async () => {
     useNavigationHistory.getState().push('D:/other/kept.md', { openMode: 'external-keep' })
     await expect(moveToHistoryIndex(0)).resolves.toBe(true)

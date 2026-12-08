@@ -138,9 +138,15 @@ export function EditorPane(): React.ReactElement {
   // Stable across unrelated renders: this object feeds MarkdownEditor's sync effect, whose
   // full-document re-dispatch would otherwise run on every render while a jump is pending
   // (Vercel rerender-dependencies / rerender-memo-with-default-value).
+  // A pending match belongs to ONE document (ADR-0042): closing that tab or switching away can
+  // leave it stale, and applying its character offsets to another document would jump the caret
+  // to an unrelated place. Ignore it until the matching document is active again.
   const selectionOffset = useMemo(
-    () => (pendingMatch ? { from: pendingMatch.start, to: pendingMatch.end } : null),
-    [pendingMatch],
+    () =>
+      pendingMatch && pendingMatch.id === activeDocumentId
+        ? { from: pendingMatch.start, to: pendingMatch.end }
+        : null,
+    [pendingMatch, activeDocumentId],
   )
   const previewContentRef = useRef<HTMLDivElement>(null)
   // Which pane the user last interacted with. The preview is a non-focusable <div>, so focus

@@ -120,3 +120,107 @@ describe('scrollSync — echo guard', () => {
     expect(editor.scrollTop).toBe(before)
   })
 })
+
+// Replacing a pane's content clamps its scrollTop and fires a real `scroll` event. Propagating
+// that clamp as "the user scrolled to the top" zeroed the editor's freshly restored per-tab
+// viewport, so a tab switch looked like "viewport jumped to the start while the caret stayed put"
+// (ADR-0042 §2). These cases need REAL frames and timers: the controller's guards are time- and
+// frame-based (the content-change window and the echo lock), and the projection has to be
+// re-applied across layout passes.
+describe('scrollSync — replaced content is not user intent', () => {
+  let editor: FakePane
+  let preview: FakePane
+
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+  beforeEach(() => {
+    // The other describes stub rAF to run synchronously for the timer-based sync path; these
+    // cases need the real thing.
+    vi.unstubAllGlobals()
+    // Ranges chosen so the ratio projection is easy to read: editor max 900, preview max 600.
+    editor = new FakePane({ scrollTop: 450, scrollHeight: 1000, clientHeight: 100 })
+    preview = new FakePane({ scrollTop: 300, scrollHeight: 700, clientHeight: 100 })
+    scrollSync.register('editor', editor as unknown as HTMLElement)
+    scrollSync.register('preview', preview as unknown as HTMLElement)
+  })
+
+  afterEach(() => {
+    scrollSync.unregister('editor')
+    scrollSync.unregister('preview')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('does not let a content clamp drag the editor to the top', async () => {
+    scrollSync.realign()
+    await wait(90)
+
+    // Out of the way before the clamp can be observed: the previous write's 80ms echo lock, and
+    // the re-alignment loop of the content change (it would otherwise restore the preview before
+    // the clamp-driven sync reads it). Both were verified by mutation: with either still active
+    // the assertion below stays green even when the clamp guard is gone.
+    scrollSync.markContentChanged('preview')
+    for (let i = 0; i < 4; i += 1) await nextFrame()
+    await wait(90)
+
+    preview.scrollTop = 0
+    preview.dispatchEvent(new Event('scroll'))
+    await nextFrame()
+    await nextFrame()
+
+    // The editor owns the viewport: a pane that was just re-rendered is not a source of intent.
+    expect(editor.scrollTop).toBe(450)
+  })
+
+  it('re-projects the preview once its content is measured', async () => {
+    // The incoming document is not laid out yet: the pane cannot hold any offset.
+    preview.scrollHeight = 100
+    preview.scrollTop = 0
+    scrollSync.markContentChanged('preview')
+    preview.dispatchEvent(new Event('scroll'))
+    await nextFrame()
+    // An unmeasurable pane cannot hold a meaningful offset (the projection is ~0 by construction).
+    expect(preview.scrollTop).toBeLessThan(1)
+
+    // The content lands. Without the per-frame retry the write would have been clamped and lost,
+    // leaving the preview at the top for the rest of the session.
+    preview.scrollHeight = 700
+    for (let i = 0; i < 4; i += 1) await nextFrame()
+    expect(preview.scrollTop).toBeCloseTo(300, 0)
+  })
+
+  // A projection computed against a half-rendered pane is WRONG, not merely clamped (measured on
+  // a tab switch: the write landed on a preview whose max was 165px instead of 637px, and the
+  // preview then sat at 35px for the rest of the session).
+  it('keeps re-projecting while the preview is still being laid out', async () => {
+    preview.scrollHeight = 265 // max 165 while the document is half rendered
+    scrollSync.markContentChanged('preview')
+    preview.dispatchEvent(new Event('scroll'))
+    await nextFrame()
+    expect(preview.scrollTop).toBeCloseTo(82.5, 0)
+
+    preview.scrollHeight = 700 // the rest of the content lands
+    for (let i = 0; i < 4; i += 1) await nextFrame()
+    expect(preview.scrollTop).toBeCloseTo(300, 0)
+  })
+
+  it('restores user-driven preview scrolling after the content-change window', async () => {
+    // Deliberate trade-off: for 400ms after a content patch the pane's scroll is treated as a
+    // layout clamp, not intent (otherwise a switch drags the editor to the top). Ordinary
+    // bidirectional scrolling must resume once that window is over — otherwise editing a
+    // document would silently detach the two panes for as long as parsing continues.
+    scrollSync.markContentChanged('preview')
+    await wait(420)
+    preview.scrollTop = 450 // ratio 450/600 = 0.75 → editor 0.75 * 900
+    preview.dispatchEvent(new Event('scroll'))
+    await nextFrame()
+    expect(editor.scrollTop).toBeCloseTo(675, 0)
+  })
+
+  it('realign() projects an authoritative editor restore onto the preview', () => {
+    editor.scrollTop = 900
+    scrollSync.realign()
+    expect(preview.scrollTop).toBe(600)
+  })
+})
