@@ -576,10 +576,18 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   closeWorkspace: () => {
     if (selectFileLocked(get())) return
-    const id = get().activeDocumentId
-    if (id && get().isNewUnsaved) {
-      void deleteUnsavedDraft(id)
-    }
+    // ADR-0040: a memory-only draft may live in a BACKGROUND tab while the active document is
+    // file-backed. Delete every such store row, otherwise the at-most-one-draft rule stays latched.
+    // The global flag also covers the legacy no-tab renderer (direct setter / older callers).
+    const draftIds = new Set(
+      useTabsStore
+        .getState()
+        .tabs.filter((tab) => tab.isNewUnsaved)
+        .map((tab) => tab.documentId),
+    )
+    const activeId = get().activeDocumentId
+    if (get().isNewUnsaved && activeId) draftIds.add(activeId)
+    for (const id of draftIds) void deleteUnsavedDraft(id)
     // ADR-0040: closing the workspace discards every tab's draft, not just the active one.
     for (const bufferId of Object.keys(get().unsavedBuffers)) get().clearUnsavedBuffer(bufferId)
     useTabsStore.getState().reset()

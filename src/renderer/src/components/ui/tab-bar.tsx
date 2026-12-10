@@ -145,6 +145,10 @@ export function TabBar(): React.ReactElement {
   }
 
   const dragTokenRef = React.useRef<string | null>(null)
+  // ADR-0040: same-window `tabs:drop` deliberately leaves the token active for `cancel-drag`.
+  // Without this synchronous mark, a slow drop IPC would let the delayed `detach` consume it
+  // first and tear the tab out instead of merely reordering it.
+  const dropHandledRef = React.useRef(false)
 
   const onTabDragStart = (e: React.DragEvent, tab: TabModel) => {
     e.stopPropagation()
@@ -152,6 +156,7 @@ export function TabBar(): React.ReactElement {
     // DataTransfer is only writable inside dragstart, so publish the token synchronously
     // and register the main-process session with the SAME token asynchronously.
     dragTokenRef.current = token
+    dropHandledRef.current = false
     e.dataTransfer.setData(TAB_MIME, JSON.stringify({ token, tabId: tab.id } satisfies DragPayload))
     e.dataTransfer.effectAllowed = 'move'
     void beginTabDrag(tab.id, token).then((ok) => {
@@ -160,13 +165,15 @@ export function TabBar(): React.ReactElement {
   }
 
   const onTabDragEnd = () => {
-    // A dragend with no drop means the tab was released outside any tab strip.
-    // Give a cross-window drop a tick to consume the token first; main returns
-    // 'expired' if it was already consumed, so this becomes a harmless no-op.
+    // A dragend with no drop means the tab was released outside any tab strip. Give a cross-window
+    // drop a grace period to consume the token. A same-window drop does NOT consume it, so the
+    // synchronous `dropHandledRef` mark is what prevents a slow IPC round-trip from turning a
+    // reorder into a detach. Main still returns 'expired' for an already-consumed token.
     const token = dragTokenRef.current
     dragTokenRef.current = null
     if (!token) return
     setTimeout(() => {
+      if (dropHandledRef.current) return
       void window.api.tabs.detach(token)
     }, 50)
   }
@@ -185,13 +192,23 @@ export function TabBar(): React.ReactElement {
     e.preventDefault()
     e.stopPropagation()
     setDropIndex(null)
-    const result = await window.api.tabs.drop(payload.token, index)
-    if (result === 'consumed') {
-      // Cross-window: App.tsx seeds from app:tab-accept and ACKs the token.
-    } else if (result === 'same-window') {
-      const from = useTabsStore.getState().tabs.findIndex((tab) => tab.id === payload.tabId)
-      if (from >= 0) moveTab(payload.tabId, index)
-      await window.api.tabs.cancelDrag(payload.token)
+    // Set BEFORE awaiting: dragend fires as soon as drop is dispatched, and its 50ms detach
+    // timer must see this even when the IPC response is slower than the timer.
+    dropHandledRef.current = true
+    try {
+      const result = await window.api.tabs.drop(payload.token, index)
+      if (result === 'consumed') {
+        // Cross-window: App.tsx seeds from app:tab-accept and ACKs the token.
+      } else if (result === 'same-window') {
+        const from = useTabsStore.getState().tabs.findIndex((tab) => tab.id === payload.tabId)
+        if (from >= 0) moveTab(payload.tabId, index)
+        await window.api.tabs.cancelDrag(payload.token)
+      }
+    } catch {
+      // A failed drop must release the token: otherwise it lingers until the 5s TTL and the
+      // dragend detach guard is silently disarmed by dropHandledRef. The drag is already over,
+      // so no detach fallback is attempted — just cancel and swallow (the IPC itself failed).
+      void window.api.tabs.cancelDrag(payload.token).catch(() => {})
     }
   }
 
@@ -228,6 +245,7 @@ export function TabBar(): React.ReactElement {
                   previewAriaSuffix={t('tab.previewAria')}
                   dirty={useUIStore.getState().isTabDirty(tab.documentId)}
                   external={tab.external}
+                  externalAriaLabel={t('editor.externalBadge')}
                   closeLabel={t('tab.close')}
                   draggable
                   onDragStart={(e) => onTabDragStart(e, tab)}

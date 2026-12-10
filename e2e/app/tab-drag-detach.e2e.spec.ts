@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { launchApp, waitForAppReady, closeApp, type AppHandle } from '../helpers/launch'
 import { resetAppState } from '../helpers/reset'
 import { mkTempDir } from '../helpers/temp'
@@ -17,6 +17,15 @@ function detachedWindow(handle: AppHandle): Page {
   const other = handle.electronApp.windows().find((page) => page !== handle.page)
   if (!other) throw new Error('the detached window did not open')
   return other
+}
+
+/**
+ * Match a document row by its exact path. Every file node — including expanded subfolder rows —
+ * shares `data-testid="doc-item"`, and a row's visible text also carries a locale-dependent
+ * timestamp, so only `data-path` identifies one document unambiguously.
+ */
+function locateFileRow(page: Page, filePath: string): Locator {
+  return page.getByTestId('doc-item').and(page.locator(`[data-path=${JSON.stringify(filePath)}]`))
 }
 
 // ADR-0040: a real detached tab must create a NEW BrowserWindow that shows the
@@ -202,7 +211,7 @@ test.describe('tab drag detach', () => {
     }, bPath)
 
     await expect(handle.page.getByTestId('current-folder-bar')).toContainText(basename(scratch))
-    await expect(handle.page.getByTestId('doc-item').filter({ hasText: 'a' })).toBeVisible()
+    await expect(locateFileRow(handle.page, join(scratch, 'a.md'))).toBeVisible()
 
     const opened = handle.electronApp.waitForEvent('window')
     await handle.page
@@ -222,7 +231,7 @@ test.describe('tab drag detach', () => {
     const destination = detachedWindow(handle)
 
     await expect(destination.getByTestId('current-folder-bar')).toContainText(basename(scratch))
-    await expect(destination.getByTestId('doc-item').filter({ hasText: 'a' })).toBeVisible()
+    await expect(locateFileRow(destination, join(scratch, 'a.md'))).toBeVisible()
     await expect(destination.getByTestId('folder-row').filter({ hasText: 'sub' })).toBeVisible()
   })
 
@@ -285,7 +294,7 @@ test.describe('tab drag detach', () => {
           .filter({ hasText: targetTitle }),
       ).toBeVisible()
       await expect(destination.getByTestId('current-folder-bar')).toContainText(basename(scratch))
-      await expect(destination.getByTestId('doc-item').filter({ hasText: 'a' })).toBeVisible()
+      await expect(locateFileRow(destination, join(scratch, 'a.md'))).toBeVisible()
       await expect(destination.getByTestId('folder-row').filter({ hasText: 'sub' })).toBeVisible()
     })
   }

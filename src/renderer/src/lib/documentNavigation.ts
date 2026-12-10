@@ -84,8 +84,9 @@ export async function navigateToPath(
     const existingTab = tabs.tabs.find((tab) => tab.documentId === activeDoc.id)
     // ADR-0041/0042: a preview open from the current preview tab reuses that tab id, so the
     // global stack and its cursor survive. A pinned source gets a new preview tab instead.
-    // A history replay similarly reuses the tab recorded in the entry, even when that tab now
-    // displays a different document — Back must return to the source in the same tab.
+    // A history replay prefers the tab that ALREADY displays the target document: Back lands on
+    // the source document wherever it is open. Only when no tab has it do we reuse the tab
+    // recorded in the entry (even if that tab now shows something else).
     const recordedTab = options.tabId
       ? tabs.tabs.find((item) => item.id === options.tabId)
       : undefined
@@ -141,8 +142,12 @@ export async function navigateToPath(
         useUIStore.getState().setPendingScrollTop(null)
       }
     }
-    useUIStore.getState().setDirty(false)
-    useUIStore.getState().bumpDocumentState()
+    // A replay of the SAME document keeps its buffer; activateTab is a no-op for the already
+    // active tab, so clearing the mirror here would hide a real unsaved draft (ADR-0040 T4).
+    const current = useUIStore.getState()
+    const activeId = current.activeDocumentId
+    if (!activeId || !current.isTabDirty(activeId)) current.setDirty(false)
+    current.bumpDocumentState()
     queryClient.invalidateQueries({ queryKey: DOCS_KEY })
   }
   return true

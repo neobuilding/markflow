@@ -65,6 +65,20 @@ describe('documentNavigation', () => {
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
   })
 
+  it('keeps the unsaved marker when navigating to the same document with a draft', async () => {
+    api.documents.list.mockResolvedValue([doc('same', 'C:/notes/same.md')])
+    const tabId = useTabsStore.getState().openTab('same', { title: 'same.md' })
+    useTabsStore.getState().activateTab(tabId)
+    useUIStore.getState().reportUnsavedBuffer('same', '# unsaved', 'same.md')
+    useUIStore.getState().setDirty(true)
+
+    await expect(navigateToPath('C:/notes/same.md')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe(tabId)
+    expect(useUIStore.getState().unsavedBuffers.same?.content).toBe('# unsaved')
+    expect(useUIStore.getState().dirty).toBe(true)
+  })
+
   it('ADR-0041/0042: a rendered Markdown link reuses the current preview tab and records the navigation', async () => {
     const source = useTabsStore.getState().openTab('doc-source', {
       title: 'source.md',
@@ -375,6 +389,26 @@ describe('documentNavigation', () => {
 
     expect(useUIStore.getState().pendingMatch).toEqual({ id: 'existing', start: 3, end: 7 })
     expect(useUIStore.getState().pendingScrollTop).toBeNull()
+    expect(useTabsStore.getState().activeTabId).toBe('tab-a')
+  })
+
+  it('ADR-0042: Back from an already-open target returns to the source tab', async () => {
+    api.documents.list.mockResolvedValue([doc('a', 'C:/notes/a.md'), doc('b', 'C:/notes/b.md')])
+    useTabsStore.getState().openTab('a', { tabId: 'tab-a' })
+    useTabsStore.getState().openTab('b', { tabId: 'tab-b' })
+    seedHistory(
+      'tab-b',
+      [
+        { path: 'C:/notes/a.md', tabId: 'tab-a' },
+        { path: 'C:/notes/b.md', tabId: 'tab-b' },
+      ],
+      1,
+    )
+
+    await expect(moveNavigationHistory(-1)).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe('tab-a')
+    expect(useUIStore.getState().activeDocumentId).toBe('a')
   })
 
   it('replays an external-keep entry in place, without switching the workspace', async () => {

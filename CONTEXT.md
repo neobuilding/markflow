@@ -193,8 +193,8 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   `EditorView`. It belongs to an **editing session**, not to a document record: switching or closing
   a document, and reloading the same document from disk, each discard the old field and create a new
   empty one. Therefore an edit made before a switch cannot be undone after switching back, even if
-  it was saved. This is a deliberate consequence of the single-active-document model, unlike VS
-  Code's per-resource edit stacks. _Avoid_: "per-document undo stack", "undo history is preserved
+  it was saved. This is a deliberate consequence of the one-active-tab-at-a-time model (ADR-0040),
+  unlike VS Code's per-resource edit stacks. _Avoid_: "per-document undo stack", "undo history is preserved
   across switches". _See also_: **Unsaved-changes guard**, **Editing session**.
 - **Editing session (编辑会话)** — one active tab at a time (ADR-0040), owning the editor's debounced
   preview refresh and the **right to write**: it remembers the text it last wrote into the view, and
@@ -503,9 +503,10 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
 
 ## Printing & windows
 
-- **Main window** — a MarkFlow editor window, containing the editor, the **Preview pane**, the sidebar
-  and the toolbars, each with its own workspace, document store and history (ADR-0039). More than one
-  may be open at once (menu commands target the focused window); closing one does not quit the app
+- **Main window** — a MarkFlow editor window, containing the editor, a document tab strip (ADR-0040),
+  the **Preview pane**, the sidebar and the toolbars. It has its own workspace, document store and
+  one global navigation history stack (ADR-0040/0042). More than one may be open at once (menu
+  commands target the focused window); closing one does not quit the app
   until the last is closed. _Avoid_: "preview window" — the preview is a pane inside a Main window,
   not a separate window. The **Print host window** is a different, hidden window.
 - **Print host window** — a hidden, never-visible window that holds the rendered document for a print

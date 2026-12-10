@@ -673,7 +673,7 @@ test.describe('document tabs', () => {
     // Cancel (response 0) vetoes the whole close.
     expect(handle.electronApp.windows().length).toBe(windowsBefore)
     const calls = await getConfirmCalls(handle)
-    expect(calls.length).toBeGreaterThan(0)
+    expect(calls).toHaveLength(1)
     expect(calls[0].message).toContain('unsaved changes')
   })
 })

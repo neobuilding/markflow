@@ -591,6 +591,28 @@ describe('EditorPane missing-document state context menu', () => {
     fireEvent.click(await screen.findByTestId('ed-close-file'))
     expect(useUIStore.getState().activeDocumentId).toBeNull()
   })
+
+  it('keeps the tab strip usable while the active record is missing', async () => {
+    const active = useTabsStore.getState().openTab('a', { title: 'a.md' })
+    const other = useTabsStore.getState().openTab('other', { title: 'other.md', activate: false })
+    useTabsStore.getState().activateTab(active)
+    h.noDoc = true
+    mount()
+
+    const strip = await screen.findByTestId('tab-bar')
+    expect(strip).toBeVisible()
+    fireEvent.click(screen.getByRole('tab', { name: /other.md/ }))
+    expect(useTabsStore.getState().activeTabId).toBe(other)
+  })
+
+  it('keeps the tab strip visible in the empty state when tabs remain', async () => {
+    useTabsStore.getState().openTab('other', { title: 'other.md', activate: false })
+    useUIStore.getState().setActiveDocumentId(null)
+    mount()
+
+    expect(await screen.findByTestId('editor-empty-state')).toBeVisible()
+    expect(screen.getByTestId('tab-bar')).toBeVisible()
+  })
 })
 
 describe('EditorPane split-divider context menu', () => {

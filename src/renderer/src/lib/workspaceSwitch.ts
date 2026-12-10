@@ -12,6 +12,7 @@ import { getHistory } from '../store/tabHistory'
 import { useTabsStore } from '../store/tabs'
 import { t } from '../i18n'
 import { showCloseAllTabsDialog } from './closeTabDialog'
+import { neighbourAfterRemove } from './tabList'
 
 export interface SwitchWorkspaceOptions {
   /** How the resulting navigation was opened; replayed verbatim by Back/Forward. */
@@ -30,7 +31,7 @@ export interface SwitchWorkspaceOptions {
    * (Back/Forward move the cursor, they never append).
    */
   record?: boolean
-  /** Replaying an external-switch entry reuses this tab instead of opening a new one. */
+  /** Replaying an external-switch entry reuses and ACTIVATES this tab (ADR-0042 §3). */
   replayTabId?: string | null
   /** Root to restore when the resulting entry is replayed (ADR-0042 §3). */
   replayRoot?: string
@@ -155,6 +156,8 @@ export async function switchWorkspace(
 
   // Snapshot every tab's document and buffer BEFORE any await: each keystroke replaces
   // `unsavedBuffers` wholesale, so a stale snapshot would silently drop late edits.
+  // Old buffer ids are recorded too: after re-import they become orphans and must be cleared.
+  const oldBufferIds = Object.keys(useUIStore.getState().unsavedBuffers)
   const snapshots = await Promise.all(
     tabs.map(async (tab) => ({
       tab,
@@ -188,6 +191,18 @@ export async function switchWorkspace(
   }
 
   const activeTabId = useTabsStore.getState().activeTabId
+  // When removeTabs drops the active tab it clears activeTabId; the fallback must follow the
+  // same right-first policy as closing a single tab (tabList.neighbourAfterRemove), otherwise
+  // switching roots activates a different neighbour than closing the same tab would.
+  // Compute it BEFORE the removal while the original order is still available.
+  const activeIndex = tabs.findIndex((tab) => tab.id === activeTabId)
+  const neighbourId =
+    activeIndex >= 0 && closing.some((tab) => tab.id === activeTabId)
+      ? neighbourAfterRemove(tabs, activeIndex)
+      : null
+  // The immediate right/left neighbour may itself be closing. Only a SURVIVING tab can be
+  // activated — otherwise the stale id suppresses the kept[0] fallback and leaves no active tab.
+  const activeNeighbourId = kept.some((tab) => tab.tabId === neighbourId) ? neighbourId : null
   for (const tab of closing) {
     useUIStore.getState().closeTabDocument(tab.documentId, tab.isNewUnsaved)
   }
@@ -201,7 +216,17 @@ export async function switchWorkspace(
   useNavigationHistory.getState().pruneOutOfRoot(nextRoot)
   // The tab that will DISPLAY the pushed entry: the replay target, a fresh preview tab,
   // or the kept active tab when no explicit target was named.
+  // ADR-0042 §3: a replay must ACTIVATE the tab recorded in the entry; keeping whatever tab
+  // happened to be active is not enough (it can even be null after `removeTabs`).
   let displayedTabId: string | null = null
+  const ensureActiveTab = () => {
+    if (useTabsStore.getState().activeTabId) return
+    const fallback = displayedTabId ?? activeNeighbourId ?? kept[0]?.tabId
+    if (fallback && useTabsStore.getState().tabs.some((tab) => tab.id === fallback)) {
+      // Import has already run, so the mirrored document id/title are fresh.
+      useTabsStore.getState().activateTab(fallback)
+    }
+  }
   const opened = await withoutHistoryRecording(async () => {
     await window.api.documents.setWorkspaceRoot(nextRoot)
     useUIStore.getState().setWorkspaceRoot(nextRoot)
@@ -237,6 +262,10 @@ export async function switchWorkspace(
       }
     }
 
+    // ADR-0040: ids replaced by the swap no longer belong to any tab. Clear them so dirty checks
+    // and the document-state revision reflect only live drafts. Fresh ids are not in this array.
+    for (const id of oldBufferIds) useUIStore.getState().clearUnsavedBuffer(id)
+
     if (targetPath) {
       const doc = await window.api.documents.import(targetPath)
       if (doc) {
@@ -248,12 +277,15 @@ export async function switchWorkspace(
         } else {
           displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, preview: true })
         }
+        if (options.record === false) useTabsStore.getState().activateTab(displayedTabId)
+        ensureActiveTab()
         return { path: targetPath, title: doc.title }
       }
     }
 
     const active = useTabsStore.getState().tabs.find((tab) => tab.id === activeTabId)
     const activeDoc = active ? await window.api.documents.get(active.documentId) : null
+    ensureActiveTab()
     if (active && activeDoc?.filePath) return { path: activeDoc.filePath, title: active.title }
     return null
   })

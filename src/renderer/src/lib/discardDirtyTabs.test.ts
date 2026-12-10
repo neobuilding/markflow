@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { confirmAndDiscardDirtyTabs, discardSettled, isDiscardPending } from './discardDirtyTabs'
+import { useUIStore } from '../store/ui'
+import { useTabsStore } from '../store/tabs'
+import { t } from '../i18n'
+
+const confirm = vi.fn(
+  async (_options: { message: string; okText?: string; cancelText?: string }) => true,
+)
+const deleteDocument = vi.fn(async () => undefined)
+
+function seedTab(id: string, documentId: string, title: string) {
+  return useTabsStore.getState().openTab(documentId, { tabId: id, title, activate: false })
+}
+
+describe('confirmAndDiscardDirtyTabs (ADR-0040)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ;(window as unknown as { api: unknown }).api = {
+      dialog: { confirm },
+      documents: { delete: deleteDocument },
+    }
+    useTabsStore.getState().reset()
+    useUIStore.setState({ unsavedBuffers: {}, dirty: false, dialogOpen: false })
+    confirm.mockResolvedValue(true as never)
+  })
+
+  it('lists every dirty tab and discards all drafts on Discard', async () => {
+    seedTab('tab-a', 'doc-a', 'a.md')
+    seedTab('tab-b', 'doc-b', 'b.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# A', 'a.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-b', '# B', 'b.md')
+
+    expect(await confirmAndDiscardDirtyTabs(t)).toBe(true)
+
+    const message = confirm.mock.calls[0]?.[0]?.message as string
+    expect(message).toContain('a.md')
+    expect(message).toContain('b.md')
+    expect(useUIStore.getState().unsavedBuffers).toEqual({})
+    expect(useUIStore.getState().dirty).toBe(false)
+  })
+
+  it('deletes a memory-only draft row for its own tab, not the active tab', async () => {
+    const fileTab = seedTab('tab-file', 'doc-file', 'file.md')
+    useTabsStore.getState().activateTab(fileTab)
+    seedTab('tab-draft', 'doc-draft', 'Untitled')
+    useTabsStore.getState().updateTab('tab-draft', { isNewUnsaved: true })
+    useUIStore.getState().reportUnsavedBuffer('doc-draft', '# draft', 'Untitled')
+
+    expect(await confirmAndDiscardDirtyTabs(t)).toBe(true)
+
+    expect(deleteDocument).toHaveBeenCalledWith('doc-draft')
+    expect(deleteDocument).not.toHaveBeenCalledWith('doc-file')
+  })
+
+  it('keeps every draft when the user cancels', async () => {
+    confirm.mockResolvedValueOnce(false as never)
+    seedTab('tab-a', 'doc-a', 'a.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# kept', 'a.md')
+
+    expect(await confirmAndDiscardDirtyTabs(t)).toBe(false)
+
+    expect(useUIStore.getState().unsavedBuffers['doc-a']?.content).toBe('# kept')
+    expect(useTabsStore.getState().tabs).toHaveLength(1)
+  })
+
+  it('clears orphan buffers even when nothing is dirty', async () => {
+    useUIStore.setState({ unsavedBuffers: { orphan: { content: '# old', revision: 1 } } })
+
+    expect(await confirmAndDiscardDirtyTabs(t)).toBe(true)
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(useUIStore.getState().unsavedBuffers).toEqual({})
+  })
+
+  it('marks the discard transaction pending until every dirty tab is cleaned up', async () => {
+    // The dialog lock is released BEFORE the per-tab cleanup finishes. A quit request arriving
+    // in that window must see the transaction as pending, or App.tsx retries and stacks a
+    // second native prompt while the tabs are still dirty.
+    let finishConfirm!: (ok: boolean) => void
+    confirm.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (finishConfirm = resolve)),
+    )
+    seedTab('tab-draft', 'doc-draft', 'Untitled')
+    useTabsStore.getState().updateTab('tab-draft', { isNewUnsaved: true })
+    useUIStore.getState().reportUnsavedBuffer('doc-draft', '# draft', 'Untitled')
+
+    // App.tsx subscribes to dialogOpen: when the lock releases its callback runs synchronously,
+    // BEFORE the helper's post-await cleanup. Observe that exact instant here.
+    const seenAtLockRelease: boolean[] = []
+    const unsubscribe = useUIStore.subscribe((next) => {
+      if (!next.dialogOpen) seenAtLockRelease.push(isDiscardPending())
+    })
+
+    const pending = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(useUIStore.getState().dialogOpen).toBe(true))
+    expect(isDiscardPending()).toBe(true)
+
+    let settled = false
+    void discardSettled().then(() => (settled = true))
+    expect(settled).toBe(false)
+
+    finishConfirm(true)
+    expect(await pending).toBe(true)
+    expect(isDiscardPending()).toBe(false)
+    await vi.waitFor(() => expect(settled).toBe(true))
+    unsubscribe()
+
+    // The lock-release callback must have seen the transaction still pending, so a retry
+    // scheduled there waits for cleanup rather than stacking a second prompt on dirty tabs.
+    expect(seenAtLockRelease).toContain(true)
+  })
+})

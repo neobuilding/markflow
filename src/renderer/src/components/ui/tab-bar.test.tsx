@@ -1,6 +1,6 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { TooltipProvider } from './tooltip'
 import { TabBar } from './tab-bar'
 import { useTabsStore } from '../../store/tabs'
@@ -79,6 +79,8 @@ describe('TabBar (ADR-0040)', () => {
     expect(useTabsStore.getState().activeTabId).toBe('b')
     fireEvent.keyDown(screen.getByTestId('tab-bar'), { key: 'ArrowLeft' })
     expect(useTabsStore.getState().activeTabId).toBe('a')
+    fireEvent.keyDown(screen.getByTestId('tab-bar'), { key: 'ArrowRight' })
+    expect(useTabsStore.getState().activeTabId).toBe('b')
   })
 
   it('shows a dirty dot and closes a dirty tab after confirmation', async () => {
@@ -141,6 +143,67 @@ describe('TabBar (ADR-0040)', () => {
       (dataTransfer.setData as ReturnType<typeof vi.fn>).mock.calls[0][1],
     ).token
     expect(tabsApi.beginDrag).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'a' }), token)
+  })
+
+  it('marks an external tab with a testable badge and a screen-reader label', () => {
+    useTabsStore.getState().openTab('doc-ext', {
+      title: 'outside.md',
+      tabId: 'ext',
+      external: true,
+    })
+    mount()
+    expect(screen.getByTestId('tab-external-badge')).toBeTruthy()
+    expect(screen.getByRole('tab').getAttribute('aria-label')).toContain('editor.externalBadge')
+  })
+
+  it('does not detach after a same-window drop even when the drop IPC is slow', async () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    mount()
+    let resolveDrop!: (result: 'same-window') => void
+    tabsApi.drop.mockImplementationOnce(
+      () => new Promise<'same-window'>((resolve) => (resolveDrop = resolve)),
+    )
+    const dataTransfer = {
+      setData: vi.fn(),
+      getData: vi.fn((type: string) =>
+        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'a' }) : '',
+      ),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    }
+    const tab = screen.getByRole('tab')
+    fireEvent.dragStart(tab, { dataTransfer })
+    fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer })
+    fireEvent.dragEnd(tab, { dataTransfer })
+    // The 50ms detach guard must have elapsed BEFORE the drop IPC resolves.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+    resolveDrop('same-window')
+    await vi.waitFor(() => expect(tabsApi.cancelDrag).toHaveBeenCalledWith('tok'))
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+  })
+
+  it('cancels the drag when the drop IPC rejects, so no same-window detach is suppressed', async () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    mount()
+    tabsApi.drop.mockRejectedValueOnce(new Error('ipc down'))
+    const dataTransfer = {
+      setData: vi.fn(),
+      getData: vi.fn((type: string) =>
+        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'a' }) : '',
+      ),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    }
+    const tab = screen.getByRole('tab')
+    fireEvent.dragStart(tab, { dataTransfer })
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer })
+    })
+    // A rejected drop must not leave the drag token un-cancelled: the 50ms detach guard is
+    // disarmed, and the token is released instead of lingering until its 5s TTL expires.
+    expect(tabsApi.cancelDrag).toHaveBeenCalledWith('tok')
+    expect(tabsApi.detach).not.toHaveBeenCalled()
   })
 
   it('renders the preview tab with italic label, localized ARIA and Pin action', () => {

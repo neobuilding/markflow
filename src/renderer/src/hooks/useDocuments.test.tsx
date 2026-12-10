@@ -344,8 +344,8 @@ describe('useOpenPaths', () => {
     expect(out).toBeNull()
   })
 
-  // Opening a workspace is a switch: unsaved edits live only in the editor buffer, so ask first
-  // (ADR-0023 — never discard silently).
+  // Opening a workspace replaces EVERY tab, so the discard guard must cover all dirty tabs
+  // (ADR-0040) before the main-process store is cleared.
   it('asks before discarding unsaved edits, then opens when confirmed', async () => {
     api.files.resolvePaths.mockResolvedValueOnce({
       directories: ['/opened'],
@@ -358,6 +358,29 @@ describe('useOpenPaths', () => {
     })
     expect(api.dialog.confirm).toHaveBeenCalledTimes(1)
     expect(api.documents.setWorkspaceRoot).toHaveBeenCalledWith('/opened')
+    useUIStore.getState().setDirty(false)
+  })
+
+  it('asks once for a dirty BACKGROUND tab and clears its draft on Discard', async () => {
+    api.files.resolvePaths.mockResolvedValueOnce({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+    })
+    const background = useTabsStore.getState().openTab('background-doc', {
+      title: 'background.md',
+      activate: false,
+    })
+    useUIStore.getState().reportUnsavedBuffer('background-doc', '# background', 'background.md')
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    await act(async () => {
+      await result.current.mutateAsync(['/opened'])
+    })
+    expect(api.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect((api.dialog.confirm.mock.calls[0]?.[0] as { message: string }).message).toContain(
+      'background.md',
+    )
+    expect(useUIStore.getState().unsavedBuffers['background-doc']).toBeUndefined()
+    expect(useTabsStore.getState().tabs.some((tab) => tab.id === background)).toBe(false)
     useUIStore.getState().setDirty(false)
   })
 
@@ -378,6 +401,35 @@ describe('useOpenPaths', () => {
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
     expect(api.documents.importMany).not.toHaveBeenCalled()
     useUIStore.getState().setDirty(false)
+  })
+
+  it('keeps a BACKGROUND dirty tab draft when the user cancels the workspace switch', async () => {
+    api.dialog.confirm.mockResolvedValueOnce(false)
+    api.files.resolvePaths.mockResolvedValueOnce({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+    })
+    const background = useTabsStore.getState().openTab('background-doc', {
+      title: 'background.md',
+      activate: false,
+    })
+    useUIStore.getState().reportUnsavedBuffer('background-doc', '# background', 'background.md')
+    // The global dirty mirror is FALSE — the background tab is the only dirty one, so the
+    // aggregate prompt must be the thing that vetoes the workspace replacement.
+    useUIStore.getState().setDirty(false)
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    let out: unknown = 'unset'
+    await act(async () => {
+      out = await result.current.mutateAsync(['/opened'])
+    })
+    expect(api.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect((api.dialog.confirm.mock.calls[0]?.[0] as { message: string }).message).toContain(
+      'background.md',
+    )
+    expect(out).toBeNull()
+    expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+    expect(useUIStore.getState().unsavedBuffers['background-doc']?.content).toBe('# background')
+    expect(useTabsStore.getState().tabs.some((tab) => tab.id === background)).toBe(true)
   })
 
   it('opens only the first imported file as a tab when a workspace is opened', async () => {
@@ -610,39 +662,27 @@ describe('createDraft — the single New Draft action', () => {
     expect(api.documents.create).toHaveBeenCalledTimes(1)
   })
 
-  it('stands down when the unsaved-switch guard is declined', async () => {
-    useUIStore.getState().setActiveDocumentId('current')
+  it('keeps the outgoing document draft when creating a new draft', async () => {
+    const tabId = useTabsStore.getState().openTab('current', { title: 'Doc current' })
+    useTabsStore.getState().activateTab(tabId)
+    useUIStore.getState().reportUnsavedBuffer('current', '# kept', 'Renamed.md')
     useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(false as never)
     await act(async () => {
       await createDraft()
     })
-    expect(api.documents.create).not.toHaveBeenCalled()
-    expect(useUIStore.getState().activeDocumentId).toBe('current')
-  })
-
-  // Same transaction as `selectDocument`: the guard has just thrown the outgoing document's edits
-  // away, so the buffer holding them has to go too — otherwise search & replace keeps matching
-  // text the user explicitly discarded.
-  it('drops the discarded buffer of the outgoing document', async () => {
-    useUIStore.getState().setActiveDocumentId('current')
-    useUIStore.getState().reportUnsavedBuffer('current', '# discarded')
-    useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(true as never)
-    await act(async () => {
-      await createDraft()
+    expect(api.dialog.confirm).not.toHaveBeenCalled()
+    expect(api.documents.create).toHaveBeenCalledWith({ title: 'Untitled', memoryOnly: true })
+    expect(useTabsStore.getState().activeTabId).not.toBe(tabId)
+    expect(useTabsStore.getState().tabs.find((tab) => tab.id === tabId)?.documentId).toBe('current')
+    expect(useUIStore.getState().unsavedBuffers.current).toMatchObject({
+      content: '# kept',
+      title: 'Renamed.md',
     })
-    expect(api.dialog.confirm).toHaveBeenCalled()
-    expect(useUIStore.getState().activeDocumentId).toBe('new')
-    expect(useUIStore.getState().unsavedBuffers.current).toBeUndefined()
   })
 
-  // A document list refresh can clear the active id while the editor still reports dirty. The
-  // buffer cleanup must not turn that transient state into a thrown error.
   it('tolerates a dirty flag with no active document', async () => {
     useUIStore.getState().setActiveDocumentId(null)
     useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(true as never)
     await act(async () => {
       await createDraft()
     })

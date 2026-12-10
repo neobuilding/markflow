@@ -9,6 +9,7 @@ import { useTabsStore } from '../store/tabs'
 import { pushTabHistory } from '../store/tabHistory'
 import { DOCS_KEY, queryClient } from '../lib/queryClient'
 import { isMemoryOnly } from '../lib/sidebarDrafts'
+import { confirmAndDiscardDirtyTabs } from '../lib/discardDirtyTabs'
 
 export function useDocuments(folderPath?: string) {
   return useQuery({
@@ -139,13 +140,10 @@ export function createDraft(): Promise<void> {
   inFlight = (async () => {
     try {
       if (await hasMemoryOnlyDraft()) return
-      if (!(await useUIStore.getState().guardUnsavedSwitch())) return
       const doc = await window.api.documents.create({ title: 'Untitled', memoryOnly: true })
       const ui = useUIStore.getState()
-      // Same transaction as `selectDocument`: once the guard has thrown the outgoing document's
-      // edits away, its unsaved buffer has to go too — otherwise search & replace keeps matching
-      // text the user explicitly discarded.
-      if (ui.dirty) ui.clearUnsavedBuffer(ui.activeDocumentId ?? '')
+      // ADR-0040 T4: creating a draft opens a NEW tab. Like every tab switch, it keeps the
+      // outgoing tab's draft (body + title); discarding belongs to close/close-workspace only.
       const tabId = useTabsStore.getState().openTab(doc.id, {
         title: doc.title,
         editable: true,
@@ -327,17 +325,10 @@ export function useOpenPaths() {
         })
       }
 
-      // Opening is a workspace switch: unsaved edits live only in the editor buffer and would be
-      // lost, so ask first (ADR-0023 — never discard silently).
-      const ui0 = useUIStore.getState()
-      if (ui0.dirty) {
-        const discard = await confirmWithLock({
-          message: t('app.unsavedOpenWorkspace', { title: ui0.activeDocumentTitle ?? '' }),
-          okText: t('app.confirmDiscard'),
-          cancelText: t('app.confirmKeep'),
-        })
-        if (!discard) return null
-      }
+      // Opening replaces the whole workspace and therefore EVERY tab's draft. ADR-0040 moved the
+      // discard guard from document switches to destructive operations: ask once for all dirty
+      // tabs, not just the active one, and bail out without touching the root if the user cancels.
+      if (!(await confirmAndDiscardDirtyTabs(t))) return null
 
       // Order matters: setting the root clears the store, so the import must come after it. The
       // watcher starts with ignoreInitial, so already-imported files are not re-reported.
@@ -361,7 +352,6 @@ export function useOpenPaths() {
       // ADR-0042: the first document is a navigation too. Without this entry Back/Forward has no
       // source to return to, and later replayed entries carry a stale or missing tab id.
       pushTabHistory(firstTabId, imported[0].filePath, { title: imported[0].title })
-      ui.setDirty(false) // opening/importing files clears any stale dirty flag
       ui.bumpDocumentState()
       return { folder: root, documentId: imported[0].id, note: resolution.note }
     },

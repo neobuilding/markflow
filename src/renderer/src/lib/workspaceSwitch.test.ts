@@ -554,6 +554,99 @@ describe('switchWorkspace', () => {
     })
   })
 
+  it('ADR-0042: replay activates the recorded tab even when it was in the background', async () => {
+    // Both tabs survive the swap; only an EXPLICIT replay activation can move focus from b to a.
+    api.documents.get.mockImplementation(async (id: string) => doc(id, `C:/notes/${id}.md`, id))
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('a', { tabId: 'a', activate: false })
+    useTabsStore.getState().openTab('b', { tabId: 'b' })
+
+    await expect(
+      switchWorkspace('C:/notes', {
+        openMode: 'external-switch',
+        openPath: 'C:/notes/picked.md',
+        replayTabId: 'a',
+        record: false,
+      }),
+    ).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe('a')
+    expect(useUIStore.getState().activeDocumentId).toBe('new-C:/notes/picked.md')
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a', 'b'])
+    expect(paths()).toEqual([])
+  })
+
+  it('activates a surviving tab when the active out-of-root tab is removed', async () => {
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'out' ? 'D:/old/out.md' : 'C:/notes/keep.md', id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('keep', { tabId: 'keep', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['keep'])
+    expect(useTabsStore.getState().activeTabId).toBe('keep')
+    expect(useUIStore.getState().activeDocumentId).toBe('new-C:/notes/keep.md')
+  })
+
+  it('activates the RIGHT neighbour when the removed active tab sits between two kept tabs', async () => {
+    // Same fallback policy as closing a tab: right first, then left (tabList.neighbourAfterRemove).
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'out' ? 'D:/old/out.md' : `C:/notes/${id}.md`, id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('left', { tabId: 'left', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+    useTabsStore.getState().openTab('right', { tabId: 'right', activate: false })
+    useTabsStore.getState().activateTab('out')
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['left', 'right'])
+    expect(useTabsStore.getState().activeTabId).toBe('right')
+  })
+
+  it('activates the first SURVIVING neighbour when the immediate right neighbour is also removed', async () => {
+    // [left(kept), active(out), right-also(out)] — the immediate right neighbour is removed too.
+    // A stale neighbour id must never leave the tab strip with no active tab; fall through to
+    // a surviving tab (right-first among survivors, then left).
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'left' ? 'C:/notes/keep.md' : 'D:/old/out.md', id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('left', { tabId: 'left', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+    useTabsStore.getState().openTab('right-also', { tabId: 'right-also', activate: false })
+    useTabsStore.getState().activateTab('out')
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['left'])
+    expect(useTabsStore.getState().activeTabId).toBe('left')
+  })
+
   it('ADR-0040: a buffer without a title falls back to the tab title, then the imported title', async () => {
     api.documents.get.mockImplementation(async (id: string) => doc(id, 'C:/notes/a.md', id))
     api.documents.import.mockImplementation(async (path: string) => ({

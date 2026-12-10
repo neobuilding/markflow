@@ -12,6 +12,8 @@ export interface TabProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'on
   active?: boolean
   dirty?: boolean
   external?: boolean
+  /** ADR-0040: screen-reader text for the external-file glyph; overrides the bare "↗". */
+  externalAriaLabel?: string
   closable?: boolean
   closeLabel?: string
   /** ADR-0041: unpinned/preview state. Text stays unchanged; only the style and helpers differ. */
@@ -32,6 +34,7 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
       active = false,
       dirty = false,
       external = false,
+      externalAriaLabel,
       closable = true,
       closeLabel = 'Close tab',
       preview = false,
@@ -55,7 +58,17 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
       data-active={active || undefined}
       data-dirty={dirty || undefined}
       data-preview={preview || undefined}
-      aria-label={preview ? `${label}${previewAriaSuffix ?? ''}` : undefined}
+      aria-label={
+        preview || external
+          ? [
+              label,
+              external ? externalAriaLabel : undefined,
+              preview ? previewAriaSuffix : undefined,
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : undefined
+      }
       className={cn(
         'group relative flex h-full min-w-0 max-w-[200px] items-center gap-1.5 px-2.5 text-sm select-none',
         'border-r border-[var(--color-border)] outline-none transition-colors cursor-pointer',
@@ -89,7 +102,15 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
         title={preview && previewTooltip ? `${label}${previewTooltip}` : label}
       >
         {label}
-        {external ? <span className="ml-1 text-[10px] opacity-60">↗</span> : null}
+        {external ? (
+          <span
+            data-testid="tab-external-badge"
+            aria-hidden="true"
+            className="ml-1 text-[10px] opacity-60"
+          >
+            ↗
+          </span>
+        ) : null}
       </span>
       {closable ? (
         <Tooltip>

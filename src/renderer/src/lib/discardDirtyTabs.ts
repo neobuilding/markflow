@@ -1,0 +1,70 @@
+import { useUIStore } from '../store/ui'
+import { useTabsStore } from '../store/tabs'
+import { showCloseAllTabsDialog } from './closeTabDialog'
+import type { t } from '../i18n'
+
+type TFunction = typeof t
+
+// A native dialog lock is released in `withDialogLock`'s finally, BEFORE the per-tab cleanup
+// below finishes. A second close request arriving in that window must not stack a new prompt
+// while the tabs are still dirty (App.tsx subscribes to dialogOpen and retries synchronously).
+// A counter (not a boolean) keeps nested/concurrent transactions correct.
+let pendingDiscards = 0
+let pendingResolvers: Array<() => void> = []
+
+/** True while a discard transaction is between its prompt and its final cleanup. */
+export function isDiscardPending(): boolean {
+  return pendingDiscards > 0
+}
+
+/** Resolves when every in-flight discard transaction has finished its cleanup. */
+export function discardSettled(): Promise<void> {
+  if (!isDiscardPending()) return Promise.resolve()
+  return new Promise((resolve) => pendingResolvers.push(resolve))
+}
+
+/**
+ * Ask once for every dirty tab in the window, then discard all of them.
+ *
+ * ADR-0040 keeps drafts per tab, so the active tab's global `dirty` mirror is not enough to decide
+ * whether a workspace/window replacement would lose edits. The caller must await this BEFORE it
+ * clears the main-process store or resets the tab set.
+ */
+export async function confirmAndDiscardDirtyTabs(t: TFunction): Promise<boolean> {
+  pendingDiscards++
+  try {
+    const ui = useUIStore.getState()
+    const tabs = useTabsStore.getState().tabs
+    const dirty = tabs.filter((tab) => ui.isTabDirty(tab.documentId))
+    if (dirty.length === 0 && !ui.dirty) {
+      clearOrphanBuffers()
+      return true
+    }
+    // An empty title list makes the builder use the workspace-close wording, which covers the
+    // legacy case where the dirty flag is set but no tab is open.
+    if (!(await showCloseAllTabsDialog(dirty.map((tab) => tab.title).filter(Boolean), t)))
+      return false
+    const current = useUIStore.getState()
+    for (const tab of dirty) current.closeTabDocument(tab.documentId, tab.isNewUnsaved)
+    clearOrphanBuffers()
+    current.setDirty(false)
+    return true
+  } finally {
+    pendingDiscards--
+    if (!isDiscardPending()) {
+      const resolvers = pendingResolvers
+      pendingResolvers = []
+      for (const resolve of resolvers) resolve()
+    }
+  }
+}
+
+/**
+ * Buffers whose document id no longer belongs to a tab are orphans after a tab-set reset. They
+ * cannot be searched (main matches by ids in the current store), but leaving them would inflate
+ * `documentStateRevision` and make later dirty checks misleading.
+ */
+function clearOrphanBuffers(): void {
+  const ui = useUIStore.getState()
+  for (const id of Object.keys(ui.unsavedBuffers)) ui.clearUnsavedBuffer(id)
+}

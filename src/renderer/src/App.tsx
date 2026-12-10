@@ -24,7 +24,7 @@ import type { Locale } from './i18n'
 import { acceptTabHandoff, consumePendingTabHandoff, removeTransferredTab } from './lib/tabTransfer'
 import { detachTabToNewWindow, listOtherWindows, moveTabToWindow } from './lib/tabTransferActions'
 import { useTabsStore } from './store/tabs'
-import { showCloseAllTabsDialog } from './lib/closeTabDialog'
+import { confirmAndDiscardDirtyTabs, discardSettled } from './lib/discardDirtyTabs'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
 import type { TabWindowInfo } from '../../../shared/tabTypes'
 
@@ -80,7 +80,10 @@ export default function App(): React.ReactElement {
         const unsubscribe = useUIStore.subscribe((next) => {
           if (next.dialogOpen) return
           unsubscribe()
-          tryCloseRef.current(quit)
+          // The dialog lock is released before the discard transaction finishes cleaning tabs.
+          // Waiting here prevents a synchronous retry from stacking a second prompt on tabs
+          // that are still dirty (see discardDirtyTabs.discardSettled).
+          void discardSettled().then(() => tryCloseRef.current(quit))
         })
         return false
       }
@@ -94,14 +97,11 @@ export default function App(): React.ReactElement {
         closeWorkspace()
         return true
       }
-      // Keep the synchronous boolean contract: notify main, open one aggregate dialog,
-      // return false immediately; on Discard, clear all buffers and allow the close.
+      // Keep the synchronous boolean contract: notify main, open ONE aggregate dialog, return
+      // false immediately. The shared helper discards every dirty tab on Discard only.
       if (quit) window.api.app.notifyQuitPending()
-      const titles = dirtyTabs.map((tab) => tab.title).filter(Boolean)
-      void showCloseAllTabsDialog(titles, t).then((ok) => {
+      void confirmAndDiscardDirtyTabs(t).then((ok) => {
         if (!ok) return
-        const current = useUIStore.getState()
-        for (const tab of dirtyTabs) current.closeTabDocument(tab.documentId)
         closeWorkspace()
         if (quit) window.api.app.allowQuit()
       })

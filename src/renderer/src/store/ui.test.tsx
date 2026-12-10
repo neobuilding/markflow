@@ -295,6 +295,23 @@ describe('useUIStore — all setters and toggles', () => {
     expect(useUIStore.getState().isNewUnsaved).toBe(false)
   })
 
+  it('closeWorkspace removes a memory-only draft that lives in a background tab', () => {
+    const deleteDoc = vi.fn().mockResolvedValue(true)
+    ;(window as unknown as { api: unknown }).api = {
+      documents: { delete: deleteDoc, setWorkspaceRoot: vi.fn() },
+    }
+    const fileTab = useTabsStore.getState().openTab('file-doc', { title: 'file.md' })
+    useTabsStore.getState().activateTab(fileTab)
+    useTabsStore
+      .getState()
+      .openTab('background-draft', { title: 'Untitled', activate: false, isNewUnsaved: true })
+
+    useUIStore.getState().closeWorkspace()
+
+    expect(deleteDoc).toHaveBeenCalledWith('background-draft')
+    expect(deleteDoc).not.toHaveBeenCalledWith('file-doc')
+  })
+
   it('closeWorkspace tells the main process to drop the workspace root', () => {
     const setWorkspaceRoot = vi.fn().mockResolvedValue(undefined)
     ;(
