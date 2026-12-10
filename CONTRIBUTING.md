@@ -117,28 +117,34 @@ markflow/
 
 ## Testing
 
-MarkFlow ships **Vitest** unit tests for the Markdown rendering subsystem (the
-security-critical path: parser + single XSS sanitization gate). They run in
-`jsdom` and are exercised on every push/PR by `ci.yml`.
+MarkFlow uses Vitest for unit, component and contract-guard tests, and Playwright for
+real-Electron e2e tests. Both suites run on every push/PR via `ci.yml`. See
+`docs/agents/testing.md` for the authoritative conventions — choosing the test layer,
+user-visible assertions and layer ownership, arrange/act/assert, contract guards,
+mutation checks, named environments and the glossary. ADR-0043 decides which e2e
+assertions and ACT calls may use a boundary exception.
 
 ```bash
-# Run the full suite once (CI mode)
+# Run the full unit / component / guard suite once
 npm run test
 
 # Watch mode during development
 npm run test:watch
+
+# Coverage gate (100% per file over coverage.include - coverage.exclude)
+npm run test:coverage
+
+# Real Electron e2e (clipboard tests need their own project invocation)
+npm run e2e:app
+npm run e2e:clipboard
 ```
 
-What's covered (see `src/renderer/src/lib/*.test.ts`):
-
-- `markdownPipeline.test.ts` — GFM (task lists, strikethrough, tables), KaTeX
-  (inline/block/currency `$` guard), Mermaid slot extraction, GitHub Alerts,
-  custom containers, Frontmatter stripping, `appdoc://` image rewriting, raw
-  HTML passthrough.
-- `sanitize.test.ts` — XSS stripping (`<script>` / `onerror` / `javascript:`),
-  the `style` whitelist (BUG-5: stripped on `div/p/pre`, kept on `span`/`code`/
-  SVG), Mermaid SVG structure retention, `data-mermaid-slot` retention, and
-  KaTeX `<math>` / `<annotation>` retention.
+Unit tests cover the pure logic surface; component tests guard rendering and interaction;
+e2e tests guard real windows, IPC, native boundaries and business-critical journeys.
+The security-critical Markdown path in particular is locked by
+`src/renderer/src/lib/markdownPipeline.test.ts` (GFM, KaTeX, Mermaid slots, GitHub Alerts,
+containers, Frontmatter, `appdoc://` rewriting) and `src/renderer/src/lib/sanitize.test.ts`
+(XSS stripping, the `style` whitelist, Mermaid/KaTeX structure retention).
 
 > When you touch `markdownPipeline.ts` or `sanitize.ts`, add/extend a test so
 > the behavior stays locked. The single sanitization gate must never be
@@ -153,10 +159,12 @@ repository's **unit-testable logic surface** (statements / branches / functions 
 100%, with `perFile: true` so every file must hit 100% individually rather than only the project
 aggregate). The conventions are:
 
-1. **The threshold is 100%.** Every file in the unit-testable logic surface (see
-   `vitest.include` in `vitest.config.ts`) must reach 100%. The DOM / native integration surface
-   (React components, the Electron native main process, workers, the CodeMirror editor, …) is held
-   out via `coverage.exclude` and validated by other means (E2E, etc.), so it is outside this gate.
+1. **The threshold is 100%.** Every file in `coverage.include - coverage.exclude` in
+   `vitest.config.ts` must reach 100% (`perFile: true`). That gate includes pure renderer logic,
+   preload and the listed Electron main-process modules; it excludes test files, declarations,
+   renderer components, the `parseClient` / `scrollSync` adapters and the create-pr entry files.
+   Those surfaces are validated by component tests, e2e and typecheck instead. `test.include` is
+   only the range of files Vitest collects as tests — it is not the coverage gate.
 2. **If it falls short, add tests first.** When the coverage gate goes red, **extend the test suite
    to cover the branch/statement to 100%** — do not reach for `v8 ignore` to skip logic that is
    genuinely testable.

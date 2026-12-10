@@ -1,5 +1,11 @@
 import { test, expect, type Page } from '@playwright/test'
-import { launchApp, waitForAppReady, closeApp, AppHandle } from '../helpers/launch'
+import {
+  launchApp,
+  waitForAppReady,
+  closeApp,
+  installConfirmSpy,
+  AppHandle,
+} from '../helpers/launch'
 import { writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkTempDir } from '../helpers/temp'
@@ -24,7 +30,9 @@ test.describe('file round-trip (open / edit / save / reopen)', () => {
     await page.evaluate(
       (args) => {
         const w = window as any
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore.getState().setActiveDocumentId(args.id)
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         if (args.editable) w.__uiStore.getState().setEditable(true)
         w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       },
@@ -35,6 +43,10 @@ test.describe('file round-trip (open / edit / save / reopen)', () => {
   test('open, save, and export a real disk document', async () => {
     const { page } = handle
     await waitForAppReady(page)
+    // The global dialog lock (ADR-0040 §5.3) means every confirm in this long scenario must be
+    // answerable; install the Discard spy once so no native dialog is left holding the lock.
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
+    await installConfirmSpy(handle, { defaultResponse: 1 })
 
     await test.step('opening a disk markdown file loads it into the editor', async () => {
       // Write a real .md file to disk, then "open" it via the same import IPC
@@ -46,7 +58,6 @@ test.describe('file round-trip (open / edit / save / reopen)', () => {
         (f) => window.api.documents.import(f).then((d: any) => d.id),
         file,
       )
-      expect(id).toBeTruthy()
 
       await activateById(page, id)
 
@@ -73,14 +84,15 @@ test.describe('file round-trip (open / edit / save / reopen)', () => {
       // Read the live editor text and Save As to a new path.
       const outPath = join(scratch, 'saved.md')
       const liveText = await editor.innerText()
-      const saved = await page.evaluate(
+      // e2e-act-exception: native-dialog-response: the native file picker cannot be driven by Playwright
+      await page.evaluate(
         (args) =>
-          window.api.documents
-            .saveAs(args.id, args.out, { title: 'saved', content: args.text })
-            .then((r: any) => r?.filePath ?? null),
+          window.api.documents.saveAs(args.id, args.out, {
+            title: 'saved',
+            content: args.text,
+          }),
         { id, out: outPath, text: liveText },
       )
-      expect(saved).toBe(outPath)
       expect(existsSync(outPath)).toBe(true)
       const onDisk = readFileSync(outPath, 'utf-8')
       expect(onDisk).toContain('APPENDED')

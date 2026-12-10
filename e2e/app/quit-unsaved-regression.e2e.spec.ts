@@ -42,6 +42,7 @@ test.describe('window close — unsaved-changes regression', () => {
   // still have shown green.
   async function spyConfirmAndTrackPending(handle: AppHandle): Promise<void> {
     // Record + auto-answer Keep (0) so the app stays alive while the confirm is "open".
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 0 })
     // Count the app:quit-pending IPCs with a non-replacing extra listener.
     await handle.electronApp.evaluate((electron) => {
@@ -74,6 +75,7 @@ test.describe('window close — unsaved-changes regression', () => {
     await handle.electronApp.evaluate((electron) => {
       const { BrowserWindow } = electron
       const win = BrowserWindow.getAllWindows()[0]
+      // e2e-act-exception: native-dialog-response: OS window close handler is not a DOM gesture
       win?.close()
     }, undefined)
   }
@@ -92,6 +94,7 @@ test.describe('window close — unsaved-changes regression', () => {
         const w = window as unknown as {
           __uiStore?: { getState: () => { setDirty: (v: boolean) => void } }
         }
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore?.getState().setDirty(true)
       })
 
@@ -117,12 +120,8 @@ test.describe('window close — unsaved-changes regression', () => {
         .catch(() => false)
       expect(alive).toBe(true)
 
-      // The dirty flag must still be set (edits not discarded).
-      const stillDirty = await page.evaluate(() => {
-        const w = window as unknown as { __uiStore?: { getState: () => { dirty: boolean } } }
-        return w.__uiStore?.getState().dirty ?? false
-      })
-      expect(stillDirty).toBe(true)
+      // The kept edits are still visible as an unsaved document in the status bar.
+      await expect(page.getByTestId('status-unsaved')).toBeVisible()
 
       // The native confirm must have been offered with the correct unsaved copy and the
       // [Keep editing, Discard] buttons (the spy answered Keep → app stayed alive above).
@@ -155,6 +154,7 @@ test.describe('window close — unsaved-changes regression', () => {
         const w = window as unknown as {
           __uiStore?: { getState: () => { setDirty: (v: boolean) => void } }
         }
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
         w.__uiStore?.getState().setDirty(false)
       })
 

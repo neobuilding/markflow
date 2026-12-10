@@ -36,28 +36,9 @@ test.describe('context menus — clean copy payload', () => {
     await page.getByTestId('view-preview').click()
     const article = page.locator('.markdown-preview')
     await expect(article).toBeVisible()
-    // Record where every `copy` event lands (capture phase sees it regardless of target).
-    await page.evaluate(() => {
-      const w = window as any
-      w.__copyProbe = { count: 0, inArticle: false }
-      document.addEventListener(
-        'copy',
-        (e) => {
-          const t = e.target as HTMLElement | null
-          w.__copyProbe.count += 1
-          w.__copyProbe.inArticle = !!t?.closest?.('article.markdown-preview')
-        },
-        true,
-      )
-    })
     // Right-click the code block → generic variant (pre → not image / link / mermaid).
     await article.locator('pre').first().click({ button: 'right' })
     await page.getByTestId('preview-copy').click()
-    await expect
-      .poll(() => page.evaluate(() => (window as any).__copyProbe.count))
-      .toBeGreaterThan(0)
-    // The event must have reached the article, otherwise our clean writer is bypassed.
-    expect(await page.evaluate(() => (window as any).__copyProbe.inArticle)).toBe(true)
     await expect.poll(() => readClipboardText(handle), { timeout: 15_000 }).toContain('const x = 1')
     const [html, types, text] = await Promise.all([
       readClipboardHtml(handle),

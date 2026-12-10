@@ -96,6 +96,7 @@ test.describe('chrome visual baseline (E9)', () => {
     const { page } = handle!
     await waitForAppReady(page)
     await openSplit(page)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     await expect(page.getByTestId('editor-pane-bar')).toHaveScreenshot('editor-pane-bar-dark.png', {
       maxDiffPixels: MAX_DIFF_PIXELS,

@@ -181,9 +181,10 @@ export function MarkdownPreview({ content, doc }: MarkdownPreviewProps): React.R
           // bake does not compete with the keystroke that triggered this parse; export / print
           // await it explicitly, and copy reads a cache that is complete by then.
           scheduleExportBake()
-          // Note: no scrollSync.realign() — images are no longer reloaded on every keystroke
-          // (the DOM is incrementally patched, not rebuilt), so the preview height is stable and
-          // the ratio-based sync needs no height-jump compensation.
+          // Note: no explicit scrollSync.realign() here — the patch effect above already marks the
+          // pane as content-changed, and the controller re-projects the editor onto it once the
+          // new DOM can hold an offset. Images are no longer reloaded on every keystroke (the DOM
+          // is incrementally patched, not rebuilt), so the height stays stable in between.
         })
         .catch((err) => {
           if (cancelled || token !== renderToken.current) return
@@ -241,6 +242,11 @@ export function MarkdownPreview({ content, doc }: MarkdownPreviewProps): React.R
     // Unreachable: same as the error-handler effect — the ref is attached when this runs.
     /* v8 ignore next */
     if (!el) return
+    // Replacing the pane's content clamps its scrollTop and fires a real `scroll` event. That
+    // clamp is layout, not user intent: propagating it would drag the editor (and with it the
+    // per-tab viewport just restored by the tab switch) to the top (ADR-0042 §2). The controller
+    // suppresses it and re-projects the editor onto this pane once the content can hold an offset.
+    scrollSync.markContentChanged('preview')
     patchPreviewContent(el, sanitizedHtml)
     // pre-inline images so the synchronous copy path can paste base64 images
     // without awaiting. Fire-and-forget.
@@ -350,8 +356,8 @@ export function MarkdownPreview({ content, doc }: MarkdownPreviewProps): React.R
       await followPreviewLink(target, {
         listDocuments: () => window.api.documents.list(),
         importDocument: async (path) => window.api.documents.import(path),
-        selectDocument: (id) => useUIStore.getState().selectDocument(id),
-        navigateToDocument: (path) => navigateToPath(path),
+        selectDocument: (id) => useUIStore.getState().selectDocument(id, { preview: true }),
+        navigateToDocument: (path) => navigateToPath(path, { preview: true }),
         openExternal: (url) => void window.api.app.openExternal(url),
         openLocalFile: (path) => void window.api.app.openPath(path),
         copyTarget: (text) => void window.api.clipboard.writeText(text),

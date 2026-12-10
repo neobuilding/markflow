@@ -49,8 +49,11 @@ test.describe('edit -> read-only discard guard (ADR-0029 §5)', () => {
 
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setEditable(true)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setViewMode('edit')
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -63,6 +66,7 @@ test.describe('edit -> read-only discard guard (ADR-0029 §5)', () => {
   test('declining the prompt keeps edit mode, the draft and the editor untouched', async () => {
     const { page } = handle
     await openDirtyDocument(page)
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 0 }) // "Keep editing"
 
     await page.getByTestId('editor-readonly-btn').click()
@@ -72,17 +76,9 @@ test.describe('edit -> read-only discard guard (ADR-0029 §5)', () => {
     expect(calls.length).toBe(1)
     expect(calls[0].message?.toLowerCase()).toContain('read-only')
     expect(calls[0].buttons).toEqual(['Keep editing', 'Discard'])
-    const state = await page.evaluate(() => {
-      const w = window as any
-      return {
-        editable: w.__uiStore.getState().editable,
-        dirty: w.__uiStore.getState().dirty,
-        focus: document.activeElement?.className ?? '',
-      }
-    })
-    expect(state.editable).toBe(true)
-    expect(state.dirty).toBe(true)
-    expect(state.focus).toContain('cm-content')
+    await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
+    await expect(page.getByTestId('status-unsaved')).toBeVisible()
+    await expect(page.locator('.cm-content')).toBeFocused()
     await expect(page.locator('.cm-content')).toContainText('UNSAVED TAIL')
     await expect(page.locator('.cm-content')).not.toContainText('FRESH FROM DISK')
   })
@@ -90,6 +86,7 @@ test.describe('edit -> read-only discard guard (ADR-0029 §5)', () => {
   test('discarding switches to read-only and loads the latest bytes from disk', async () => {
     const { page } = handle
     await openDirtyDocument(page)
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 1 }) // "Discard"
 
     await page.getByTestId('editor-readonly-btn').click()

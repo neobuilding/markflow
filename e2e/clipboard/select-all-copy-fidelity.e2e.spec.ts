@@ -42,9 +42,9 @@ test.describe('select-all scoping + rich-copy fidelity (bug repros)', () => {
       (f) => window.api.documents.import(f).then((d: any) => d.id),
       file,
     )
-    expect(id).toBeTruthy()
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -131,6 +131,7 @@ test.describe('select-all scoping + rich-copy fidelity (bug repros)', () => {
     await page.locator('.cm-content').click()
     await page.keyboard.press('ArrowUp')
     // Trigger the REAL menu item — exactly what the Ctrl+A accelerator executes.
+    // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('select-all')?.click()
     })
@@ -158,6 +159,7 @@ test.describe('select-all scoping + rich-copy fidelity (bug repros)', () => {
     const article = page.locator('.markdown-preview')
     await expect(article).toBeVisible()
     await article.locator('p').first().click()
+    // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('select-all')?.click()
     })
@@ -191,6 +193,7 @@ test.describe('select-all scoping + rich-copy fidelity (bug repros)', () => {
     await article.locator('p').first().click({ button: 'right' })
     await expect(page.getByTestId('preview-copy')).toBeVisible()
     // Ctrl+A (routed through the app menu) while the menu is open.
+    // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('select-all')?.click()
     })
@@ -472,6 +475,7 @@ test.describe('select-all scoping + rich-copy fidelity (bug repros)', () => {
     // Switch the app to dark: the PREVIEW turns dark…
     await page.evaluate(() => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setTheme('dark')
     })
     await expect.poll(readPreBackground).not.toBe(lightBackground)

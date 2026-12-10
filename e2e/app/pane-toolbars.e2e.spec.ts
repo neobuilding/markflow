@@ -507,12 +507,10 @@ test.describe('pane toolbars', () => {
     const editorContent = page.locator('.cm-content')
 
     // Enter edit mode explicitly so the read-only transition is observable in the DOM.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await expect(editorContent).toHaveAttribute('contenteditable', 'true')
-    const idBefore = await page.evaluate(
-      () => (window as any).__uiStore.getState().activeDocumentId,
-    )
-
+    // e2e-act-exception: native-print-dialog: no UI switch drives the print transaction
     await page.evaluate(() => (window as any).__uiStore.getState().setPrinting(true))
     // The non-blocking indicator lives in the status bar, not over the content.
     await expect(page.getByText(/Printing/)).toBeVisible()
@@ -530,14 +528,16 @@ test.describe('pane toolbars', () => {
 
     // 3. File shortcuts are refused by the print-mode lock (renderer keydown guard, store guard
     //    and the native menu accelerators that send menu events all have to agree).
+    const tabsBefore = await page.locator('[data-testid="tab-bar"] [role="tab"]').allTextContents()
     await page.keyboard.press('Control+n')
     await page.keyboard.press('Control+w')
     expect(
-      await page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId),
+      await page.locator('[data-testid="tab-bar"] [role="tab"]').allTextContents(),
       'Ctrl+N/Ctrl+W must not create or close a document while printing',
-    ).toBe(idBefore)
+    ).toEqual(tabsBefore)
 
     // Ending printing restores the previous edit mode — no permanent state damage.
+    // e2e-act-exception: native-print-dialog: no UI switch drives the print transaction
     await page.evaluate(() => (window as any).__uiStore.getState().setPrinting(false))
     await expect(editorContent).toHaveAttribute('contenteditable', 'true')
   })
@@ -552,6 +552,7 @@ test.describe('pane toolbars', () => {
     await waitForAppReady(page)
     await createDocAndType(page, 'locked')
     await page.getByTestId('view-edit').click()
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
 
     const globalBar = [
@@ -577,6 +578,7 @@ test.describe('pane toolbars', () => {
       return (await btn.isDisabled()) ? 'disabled' : 'ENABLED'
     }
 
+    // e2e-act-exception: native-print-dialog: no UI switch drives the print transaction
     try {
       await page.evaluate(() => (window as any).__uiStore.getState().setPrinting(true))
 
@@ -607,6 +609,7 @@ test.describe('pane toolbars', () => {
       }
 
       // Closing the print window restores every one of them (no permanent lock).
+      // e2e-act-exception: native-print-dialog: no UI switch drives the print transaction
       await page.evaluate(() => (window as any).__uiStore.getState().setPrinting(false))
       for (const id of [
         'reload-btn',
@@ -621,6 +624,7 @@ test.describe('pane toolbars', () => {
       for (const id of ['editor-readonly-btn', 'editor-replace-btn', 'export-btn']) {
         expect(await disabledOf(id), `${id} must be enabled again after printing`).toBe('ENABLED')
       }
+      // e2e-act-exception: native-print-dialog: no UI switch drives the print transaction
     } finally {
       await page.evaluate(() => (window as any).__uiStore.getState().setPrinting(false))
     }

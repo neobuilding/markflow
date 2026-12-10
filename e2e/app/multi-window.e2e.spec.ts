@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkTempDir } from '../helpers/temp'
 import { resetAppState } from '../helpers/reset'
+import { activeTabTitle, visibleDocumentPaths, workspaceFolderName } from '../helpers/visible-state'
 
 // Multi-window behaviour (ADR-0039 §3.4): every window owns its workspace root, its document
 // store and its watcher, and closing one window must NOT take the application down.
@@ -39,6 +40,7 @@ test.describe('multi-window isolation', () => {
     await setRoot(handle.page, rootA)
   })
 
+  // e2e-arrange-hook: teardown closes extra test windows
   test.afterEach(async () => {
     for (const extra of handle.electronApp.windows().slice(1)) {
       await extra.close()
@@ -54,16 +56,16 @@ test.describe('multi-window isolation', () => {
 
     expect(handle.electronApp.windows().length).toBe(2)
     // Different roots …
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(rootA))
-    await expect.poll(() => workspaceRoot(second)).toBe(norm(rootB))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('a')
+    await expect.poll(() => workspaceFolderName(second)).toBe('b')
     // … and different documents: the second window's file is invisible to the first.
-    await expect.poll(() => docPaths(second)).toEqual([norm(fileB)])
-    expect(await docPaths(handle.page)).not.toContain(norm(fileB))
+    await expect.poll(() => visibleDocumentPaths(second)).toEqual([norm(fileB)])
+    expect(await visibleDocumentPaths(handle.page)).not.toContain(norm(fileB))
   })
 
   test('a disk change in one workspace refreshes only that window', async () => {
     const second = await openSecondWindow(handle, fileB)
-    await expect.poll(() => docPaths(second)).toEqual([norm(fileB)])
+    await expect.poll(() => visibleDocumentPaths(second)).toEqual([norm(fileB)])
     // Keep window A focused: the old implementation sent every watcher broadcast to
     // getMainWindow(), so B (the owner) never refreshed and A received an irrelevant event.
     await handle.page.bringToFront()
@@ -71,19 +73,20 @@ test.describe('multi-window isolation', () => {
     const added = join(rootB, 'added.md')
     writeFileSync(added, '# Added\n', 'utf-8')
 
-    await expect.poll(() => docPaths(second)).toContain(norm(added))
-    expect(await docPaths(handle.page)).not.toContain(norm(added))
+    await expect.poll(() => visibleDocumentPaths(second)).toContain(norm(added))
+    expect(await visibleDocumentPaths(handle.page)).not.toContain(norm(added))
   })
 
   test('a file a window already owns REUSES that window instead of opening a third', async () => {
     const second = await openSecondWindow(handle, fileB)
 
     // The first window's workspace contains fileA, so asking for it must focus that window.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await second.evaluate((path) => window.api.app.openInNewWindow(path), fileA)
 
     expect(handle.electronApp.windows().length).toBe(2)
     // The owning window revealed the file — it is the active document there now.
-    await expect.poll(() => activeDocPath(handle.page)).toBe(norm(fileA))
+    await expect.poll(() => activeTabTitle(handle.page)).toBe('a')
   })
 
   test('right-click Open in new window on an in-workspace file really opens a second window', async () => {
@@ -92,6 +95,7 @@ test.describe('multi-window isolation', () => {
     await handle.page.evaluate(async (path) => {
       const doc = await window.api.documents.import(path)
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (doc) w.__uiStore.getState().setActiveDocumentId(doc.id)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, fileA)
@@ -105,25 +109,27 @@ test.describe('multi-window isolation', () => {
     await waitForAppReady(second)
 
     expect(handle.electronApp.windows().length).toBe(2)
-    await expect.poll(() => workspaceRoot(second)).toBe(norm(rootA))
+    await expect.poll(() => workspaceFolderName(second)).toBe('a')
   })
 
   test('closing one window leaves the application running', async () => {
     const second = await openSecondWindow(handle, fileB)
     expect(handle.electronApp.windows().length).toBe(2)
 
+    // e2e-act-exception: native-dialog-response: OS window close handler is not a DOM gesture
     await second.close()
 
     // The app is still alive with the remaining window (D14: only the LAST window's close
     // ends the application on Win/Linux; macOS always keeps the process).
     await expect.poll(() => handle.electronApp.windows().length).toBe(1)
     await expect(handle.page.locator('#root')).toBeVisible()
-    await expect.poll(() => workspaceRoot(handle.page)).toBe(norm(rootA))
+    await expect.poll(() => workspaceFolderName(handle.page)).toBe('a')
   })
 })
 
 async function openSecondWindow(handle: AppHandle, file: string): Promise<Page> {
   const opened = handle.electronApp.waitForEvent('window')
+  // e2e-arrange-hook: deterministic fixture for the behaviour under test
   await handle.page.evaluate((path) => window.api.app.openInNewWindow(path), file)
   const second = await opened
   await waitForAppReady(second)
@@ -143,27 +149,3 @@ async function setRoot(page: Page, root: string): Promise<void> {
 // The document store keeps forward slashes while node:path.join() uses the host separator, so
 // compare paths in one canonical shape (docs/agents/testing.md).
 const norm = (p: string | null): string | null => (p ? p.replace(/\\/g, '/') : p)
-
-async function workspaceRoot(page: Page): Promise<string | null> {
-  const root = await page.evaluate(async () => await window.api.documents.getWorkspaceRoot())
-  return norm(root)
-}
-
-async function docPaths(page: Page): Promise<(string | null)[]> {
-  const paths = await page.evaluate(async () => {
-    const docs = await window.api.documents.list()
-    return docs.map((d: { filePath: string }) => d.filePath)
-  })
-  return paths.map(norm)
-}
-
-async function activeDocPath(page: Page): Promise<string | null> {
-  const path = await page.evaluate(async () => {
-    const w = window as any
-    const id = w.__uiStore.getState().activeDocumentId as string | null
-    if (!id) return null
-    const doc = await window.api.documents.get(id)
-    return doc?.filePath ?? null
-  })
-  return norm(path)
-}

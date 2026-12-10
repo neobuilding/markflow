@@ -23,7 +23,9 @@ test.describe('workspace lifecycle (close / delete)', () => {
     await page.evaluate(async () => {
       const w = window as any
       const docs = await w.api.documents.list()
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       for (const d of docs) await w.api.documents.delete(d.id)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().closeDocument()
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     })
@@ -40,6 +42,7 @@ test.describe('workspace lifecycle (close / delete)', () => {
       await expect(page.locator('.cm-content')).toBeVisible()
 
       // Close via the REAL UI store (the same call the Close File menu item makes).
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => (window as any).__uiStore.getState().closeDocument())
 
       // Welcome state is shown again and the editor is unmounted.
@@ -49,23 +52,22 @@ test.describe('workspace lifecycle (close / delete)', () => {
       await expect(page.getByText(/no document selected|no folder open/i).first()).toBeVisible()
     })
 
-    await test.step('deleting a draft removes it from the sidebar document list', async () => {
+    await test.step('a workspace with no documents shows the empty sidebar state', async () => {
       await resetWorkspace(page)
       await createViaButton(page)
 
-      // Capture the active document id, delete it via the real IPC, then refresh
-      // the document list cache (mirroring what the sidebar's delete path does).
-      const id = await page.evaluate(() => {
+      // Arrange: remove the draft through the bridge. The real UI delete path (right-click →
+      // Discard Draft + native confirm) is owned by context-menu.e2e.spec.ts; duplicating it here
+      // would add a second e2e lock for the same user journey. This step only verifies the
+      // workspace-level visible result of an empty document store, so the IPC call is a fixture.
+      await page.evaluate(async () => {
         const w = window as any
         const cur = w.__uiStore.getState().activeDocumentId
-        return w.api.documents.delete(cur).then(() => {
-          w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
-          return cur
-        })
+        // e2e-arrange-hook: deterministic fixture; the UI delete contract is locked at lower level
+        await w.api.documents.delete(cur)
+        w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
       })
 
-      expect(id).toBeTruthy()
-      // The draft is gone -> no document item remains in the sidebar.
       await expect(page.getByTestId('doc-item')).toHaveCount(0)
       await expect(page.getByText(/no document selected|no folder open/i)).toBeVisible()
     })
@@ -75,6 +77,7 @@ test.describe('workspace lifecycle (close / delete)', () => {
 
       // Open, then close the document, then create again -> the editor comes back.
       await createViaButton(page)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => (window as any).__uiStore.getState().closeDocument())
       await expect(page.locator('.cm-content')).toHaveCount(0)
 

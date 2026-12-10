@@ -79,6 +79,7 @@ test.describe('format shortcuts (ADR-0032)', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -216,6 +217,7 @@ test.describe('format shortcuts (ADR-0032)', () => {
     expect(binding.plainIOwners).toHaveLength(0)
     expect(binding.plainKOwners).toHaveLength(0)
 
+    // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('file-details')?.click()
     })

@@ -101,6 +101,7 @@ async function closeDialog(page: Page, dialog: Locator) {
   await dialog.getByText('Cancel').click()
   await expect(dialog).toBeHidden()
   // The next scenario starts from the app's default light theme / ready state.
+  // e2e-arrange-hook: deterministic fixture for the behaviour under test
   await page.evaluate(() => (window as any).__uiStore.getState().setExportReady(true))
 }
 
@@ -231,6 +232,7 @@ test.describe('export dialog', () => {
       // while that parse was still in flight, its later callback would clobber our false back to
       // true, and the button would read "Export" instead of "Preparing…" (race → element not found).
       await page.waitForFunction(() => (window as any).__uiStore.getState().exportReady === true)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => {
         ;(window as any).__uiStore.getState().setExportReady(false)
       })
@@ -243,6 +245,7 @@ test.describe('export dialog', () => {
       await expect(exportBtn).toBeDisabled()
 
       // Once the document has rendered, the same button becomes actionable.
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => {
         ;(window as any).__uiStore.getState().setExportReady(true)
       })
@@ -300,6 +303,7 @@ test.describe('export dialog', () => {
     // Runs LAST: it switches the theme to dark, which would otherwise tint the light-theme step.
     await test.step('the export preview follows the dark theme (E13)', async () => {
       // C20 ⑨ W1: the preview follows the theme the EXPORT will use, not the app's own styling.
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
       const { dialog, host, appPreview } = await openExportPreview(page)
 
@@ -336,6 +340,7 @@ test.describe('export dialog', () => {
   test('the export dialog can be dragged by its title bar and resized from its edges (R4)', async () => {
     const { page } = handle
     await waitForAppReady(page)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('light'))
 
     const { dialog } = await openExportPreview(page)
@@ -667,6 +672,7 @@ test.describe('export dialog', () => {
     try {
       // Deliberately not awaited: if the stub ever stops landing, the OS dialog would block and
       // this test must still be able to clean up the owner window instead of hanging the suite.
+      // e2e-act-exception: native-print-dialog: there is no UI switch for the print transaction
       await page.evaluate(() => {
         void (window as any).api.export.print('<html><body>print probe</body></html>')
       })
@@ -771,6 +777,7 @@ test.describe('export dialog', () => {
         .toBeGreaterThan(0)
       // The Export action reads its label from the store's readiness mirror; pin it so the
       // assertion below targets the button by its settled name.
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       await page.evaluate(() => (window as any).__uiStore.getState().setExportReady(true))
 
       const inside = async (locator: any, label: string) => {

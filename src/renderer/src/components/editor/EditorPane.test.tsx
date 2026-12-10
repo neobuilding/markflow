@@ -5,6 +5,7 @@ import { FileInput, Search } from 'lucide-react'
 import { TooltipProvider } from '../ui/tooltip'
 import { EditorPane } from './EditorPane'
 import { useUIStore } from '../../store/ui'
+import { useTabsStore } from '../../store/tabs'
 import '../../i18n'
 
 // Share a few refs between the mocked hooks and the assertions (vi.hoisted so the
@@ -114,6 +115,7 @@ beforeEach(() => {
   h.hasDraft = false
   h.saveMutateAsync.mockClear()
   h.reloadMutateAsync.mockClear()
+  useTabsStore.getState().reset()
   useUIStore.getState().setActiveDocumentId('a')
   useUIStore.getState().setEditable(true)
   useUIStore.getState().setPendingMatch(null)
@@ -151,6 +153,17 @@ it('jumps the editor to a pending search hit and then clears it (Phase 4)', asyn
   mount()
   // MarkdownEditor applies the offset and calls back, clearing pendingMatch.
   await waitFor(() => expect(useUIStore.getState().pendingMatch).toBeNull())
+})
+
+it('ignores a pending jump that belongs to a different document', async () => {
+  // A closed tab's pending offset must not move this document's caret, even if the offset happens
+  // to be valid in both files (ADR-0042: a position belongs to one document).
+  useUIStore.getState().setPendingMatch({ id: 'closed-doc', start: 2, end: 3 })
+  mount()
+  await waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('# A'))
+  const view = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)
+  expect(view?.state.selection.main.from).toBe(0)
+  expect(useUIStore.getState().pendingMatch).toEqual({ id: 'closed-doc', start: 2, end: 3 })
 })
 
 it('never feeds the PREVIOUS document draft to the editor mid-switch', () => {

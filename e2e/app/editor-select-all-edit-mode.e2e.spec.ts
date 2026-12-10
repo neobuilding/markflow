@@ -34,6 +34,7 @@ test.describe('editor Ctrl+A in edit mode', () => {
     )
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)
@@ -41,6 +42,7 @@ test.describe('editor Ctrl+A in edit mode', () => {
   }
 
   // The real accelerator path: menu:select-all → selectAllRouter → CodeMirror selectAll.
+  // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
   async function selectAllViaMenu(): Promise<void> {
     await handle.electronApp.evaluate(({ Menu }) => {
       Menu.getApplicationMenu()?.getMenuItemById('select-all')?.click()
@@ -61,6 +63,7 @@ test.describe('editor Ctrl+A in edit mode', () => {
     await waitForAppReady(page)
     await openDoc(page, 'alpha line\nbeta line\ngamma line\n')
     // EDIT MODE (the user's state), focus gained by TYPING like a real user.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await page.locator('.cm-content').click()
     await page.keyboard.type('X')
@@ -90,6 +93,7 @@ test.describe('editor Ctrl+A in edit mode', () => {
     const { page } = handle
     await waitForAppReady(page)
     await openDoc(page, 'alpha line\nbeta line\ngamma line\n')
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await page.locator('.cm-content').click()
     await page.keyboard.type('X')

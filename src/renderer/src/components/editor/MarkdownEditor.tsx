@@ -148,6 +148,7 @@ export function MarkdownEditor({
 }: MarkdownEditorProps): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const scrollRestoreFrameRef = useRef<number | null>(null)
   const isInternalChange = useRef(false)
   // The doc id currently synced: used to tell apart an "echo" (lagging content of the same
   // document) from a genuine document switch.
@@ -497,7 +498,14 @@ export function MarkdownEditor({
             }
           }
           // Refresh the find panel's k/n counter when the cursor moves between matches.
-          if (update.selectionSet) panelUpdateRef.current?.(view)
+          if (update.selectionSet) {
+            panelUpdateRef.current?.(view)
+            // ADR-0042: mirror the live selection so navigation can capture the exact position.
+            useUIStore.getState().setEditorSelection({
+              start: view.state.selection.main.from,
+              end: view.state.selection.main.to,
+            })
+          }
           // Publish live undo/redo availability so the editor pane bar's buttons track it in real
           // time (ADR-0024 §10 trade-off 47). Only doc changes alter history depth, so gate there.
           if (update.docChanged) {
@@ -559,6 +567,12 @@ export function MarkdownEditor({
     // Register with the scroll-sync controller: the source pane acts as the "editor" side
     // (ratio mapping, no getView needed).
     scrollSync.register('editor', view.scrollDOM)
+
+    // Mirror the viewport so tab activation can restore it (ADR-0042 amendment). A caret-only
+    // restore calls scrollIntoView, which lands on a different offset than the one left behind.
+    const publishScroll = () => useUIStore.getState().setEditorScrollTop(view.scrollDOM.scrollTop)
+    view.scrollDOM.addEventListener('scroll', publishScroll, { passive: true })
+    useUIStore.getState().setEditorScrollTopReader(() => view.scrollDOM.scrollTop)
 
     // Focus on mount when already editable (e.g. a freshly opened editable doc, or a document
     // switch that lands in edit mode). Without this, a key-remounted editor has no focus and
@@ -657,6 +671,17 @@ export function MarkdownEditor({
       document.removeEventListener('markdown:undo', handleUndo)
       document.removeEventListener('markdown:redo', handleRedo)
       scrollSync.unregister('editor')
+      view.scrollDOM.removeEventListener('scroll', publishScroll)
+      useUIStore.getState().setEditorScrollTopReader(null)
+      // The editor is gone (preview-only mode, or the window closed). Its mirrors described the
+      // document that was open, so they must not be captured as the NEXT document's position when
+      // a tab is activated: ADR-0042 §2 - in preview-only mode there is no editor position.
+      useUIStore.getState().setEditorSelection(null)
+      useUIStore.getState().setEditorScrollTop(null)
+      if (scrollRestoreFrameRef.current !== null) {
+        cancelAnimationFrame(scrollRestoreFrameRef.current)
+        scrollRestoreFrameRef.current = null
+      }
       unsubscribe()
       // Unmount keeps the same document open (e.g. view-preview hides the editor), so any
       // pending preview refresh must be flushed rather than discarded. A document switch/close
@@ -774,15 +799,36 @@ export function MarkdownEditor({
         view.dispatch({ effects: historyCompartment.current.reconfigure([]) })
         view.dispatch({ effects: historyCompartment.current.reconfigure(history()) })
       }
+      if (isDocSwitch) {
+        // The incoming document replaces this pane's content, so the scrollTop reset that follows
+        // is layout, not a user scroll: it must not be projected onto the preview pane (ADR-0042
+        // §2). The preview is re-aligned from this pane once the restore below has run.
+        scrollSync.markContentChanged('editor')
+      }
       // Mark as a programmatic write: suppress this frame's updateListener echo so the 400ms
       // debounce doesn't mistake the normalized content for "unsaved changes" (dirty flag)
       // after a document switch.
       isApplyingExternal.current = true
       try {
+        // A same-document re-apply (e.g. CRLF props vs CodeMirror's normalized LF text) must NOT
+        // park the caret at 0: it runs again right after a consumed jump and would undo it. Only a
+        // genuine document switch with no remembered position starts at the beginning.
+        const currentSelection = view.state.selection.main
+        const selection = jumpTarget
+          ? { anchor: jumpTarget.from, head: jumpTarget.to }
+          : isDocSwitch
+            ? { anchor: 0 }
+            : {
+                anchor: Math.min(currentSelection.anchor, content.length),
+                head: Math.min(currentSelection.head, content.length),
+              }
         view.dispatch({
           changes: { from: 0, to: currentContent.length, insert: content },
-          selection: jumpTarget ? { anchor: jumpTarget.from, head: jumpTarget.to } : { anchor: 0 },
-          scrollIntoView: true,
+          selection,
+          // Only a jump or a real document switch may move the viewport. A same-document
+          // re-apply keeps the caret where it is, so scrolling it into view would move the
+          // viewport for no reason (ADR-0042 per-tab view state).
+          scrollIntoView: jumpTarget !== null || isDocSwitch,
           // Loading a document is never an undoable edit. `isolateHistory` is NOT enough:
           // it only prevents event MERGING, and the old `.of(undefined)` value was falsy,
           // so the full-document replacement itself stayed in the history and Ctrl+Z
@@ -796,6 +842,60 @@ export function MarkdownEditor({
       // view. An offset that did not fit the content yet (mid-switch / drifted buffer) is left
       // pending so a later run with the correct content applies it instead of dropping it.
       if (jumpTarget) onConsumeSelection?.()
+      // Restore the exact viewport AFTER the selection's scrollIntoView: the caret's "make
+      // visible" scroll is not the offset the user left (measured drift: 12 lines on a 200-line
+      // document). Leave it pending while the incoming document is still empty.
+      const pendingScroll = useUIStore.getState().pendingScrollTop
+      if (pendingScroll && pendingScroll.id === docId && view.state.doc.length > 0) {
+        const target = pendingScroll.top
+        // The sync effect runs before CodeMirror has measured the incoming document: measured
+        // scrollHeight === clientHeight (605px) on the switch frame, so assigning then clamps to
+        // 0 and the caret's own scrollIntoView wins. Retry per frame until the viewport can hold
+        // the offset, then consume it. Bounded so a short document cannot spin forever.
+        //
+        // CodeMirror ALSO schedules its own measure pass after the dispatch, and that pass reveals
+        // the caret — it can run AFTER the write below and move the offset by a couple of lines
+        // (measured: a restored 2665 came back as 2713 on the SECOND visit of the same tab, while
+        // the first visit was exact). So the write is verified on the next frame and re-asserted
+        // until it holds; the pending value is consumed only once the offset is stable.
+        // Captured once: the hoisted functions below cannot rely on the enclosing narrowing of
+        // `view` (TypeScript widens it inside a function declaration).
+        const scrollEl = view.scrollDOM
+        // Bounds, with their provenance: 1px absorbs fractional scrollTop rounding; 8 verify
+        // retries outlast the deferred CodeMirror measure pass (drift measured at 48px); 20 layout
+        // retries outlast an incoming document that is still empty. All finite: a short document
+        // must not keep a pending offset alive forever.
+        function verifyRestoredScroll(attempt: number): void {
+          // Unreachable: the frame is cancelled on unmount (cleanup above).
+          /* v8 ignore next */
+          if (!scrollEl.isConnected) return
+          const held = Math.abs(scrollEl.scrollTop - target) <= 1
+          if (held || attempt >= 8) {
+            scrollRestoreFrameRef.current = null
+            useUIStore.getState().setPendingScrollTop(null)
+            // The restored offset is authoritative: project it onto the preview too, otherwise the
+            // preview stays where the previous document left it (typically its top) while the
+            // editor shows the restored position — the two panes come back together (ADR-0042 §2).
+            scrollSync.realign()
+            return
+          }
+          writeRestoredScroll(attempt + 1)
+        }
+        function writeRestoredScroll(attempt: number): void {
+          if (scrollEl.scrollHeight - scrollEl.clientHeight < target - 1 && attempt < 20) {
+            scrollRestoreFrameRef.current = requestAnimationFrame(() =>
+              writeRestoredScroll(attempt + 1),
+            )
+            return
+          }
+          scrollEl.scrollTop = target
+          scrollRestoreFrameRef.current = requestAnimationFrame(() => verifyRestoredScroll(attempt))
+        }
+        if (scrollRestoreFrameRef.current !== null) {
+          cancelAnimationFrame(scrollRestoreFrameRef.current)
+        }
+        scrollRestoreFrameRef.current = requestAnimationFrame(() => writeRestoredScroll(0))
+      }
     }
 
     // The session owns the view again: from here on a keystroke that builds on the text the

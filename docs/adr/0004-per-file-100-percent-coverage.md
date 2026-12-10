@@ -15,10 +15,18 @@ coverage threshold would either force pointless tests or let the important logic
 `quality` job) enforces **100%** on the repository's **unit-testable logic surface**, with
 `perFile: true`:
 
-- Statements / branches / functions / lines all at 100%, and **every individual file** in `vitest.include`
-  must hit 100% (not just the project aggregate).
-- The DOM / native integration surface (React components, Electron main process, workers, CodeMirror, …) is
-  held out via `coverage.exclude` and validated by other means (e2e, typecheck), so it is outside this gate.
+- Statements / branches / functions / lines all at 100%, and **every individual file** in
+  `coverage.include - coverage.exclude` must hit 100% (not just the project aggregate). `test.include`
+  is the file-collection range for _tests_; it is not the coverage gate's source.
+- The gated globs in `vitest.config.ts` cover renderer `lib/`, `store/`, `i18n/` and `hooks/`
+  source, `electron/preload/**`, `electron/main/ipc/**`, `handlers/**`, `lib/**`,
+  `model/**`, `service/**`, `state.ts`, `window.ts`, `i18n.ts`, `menu.ts`, `lifecycle.ts`, `shared/**`
+  and the create-pr `src/**` / `blocks/**` modules. Only the explicitly excluded entries in
+  `coverage.exclude` are outside the gate: test files, declarations, the two renderer integration
+  adapters `parseClient.ts` / `scrollSync.ts`, renderer components (`src/renderer/src/components/**`),
+  and the create-pr child-process/action entry files.
+- Renderer components and the remaining native/DOM integration surface are validated by component
+  tests, e2e and typecheck instead; component tests are behaviour guards and do not raise the gate.
 
 When the gate goes red, the resolution order is mandated:
 

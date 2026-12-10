@@ -15,11 +15,6 @@ function isDark(page: Page): Promise<boolean> {
   return page.evaluate(() => document.documentElement.classList.contains('dark'))
 }
 
-/** The theme the renderer store currently holds. */
-function storedTheme(page: Page): Promise<string> {
-  return page.evaluate(() => (window as any).__uiStore.getState().theme)
-}
-
 /** The three entries of the native View -> Theme submenu, with their radio state. */
 function themeEntries(
   handle: AppHandle,
@@ -72,14 +67,13 @@ test.describe('theme entry (ADR-0028)', () => {
     await handle.electronApp.evaluate(({ Menu }) => {
       const view = Menu.getApplicationMenu()?.items.find((i) => i.label === 'View')
       const theme = view?.submenu?.items.find((i) => i.label === 'Theme')
+      // e2e-act-exception: native-menu-api: the native menu is not clickable by Playwright
       theme?.submenu?.items.find((i) => i.label === 'Dark')?.click()
     })
 
-    // The pick reaches the renderer...
-    await expect.poll(() => storedTheme(page)).toBe('dark')
-    // ...and the chrome follows it.
+    // The chrome and the native radio group follow the pick; the store transition itself is
+    // locked at the unit layer.
     await expect.poll(() => isDark(page)).toBe(true)
-    // ...and the menu's radio group shows the current choice.
     await expect
       .poll(async () => (await themeEntries(handle)).filter((e) => e.checked).map((e) => e.label))
       .toEqual(['Dark'])
@@ -89,9 +83,11 @@ test.describe('theme entry (ADR-0028)', () => {
     const { page } = handle
     await waitForAppReady(page)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('light'))
     await expect.poll(() => isDark(page)).toBe(false)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     await expect.poll(() => isDark(page)).toBe(true)
   })
@@ -105,6 +101,7 @@ test.describe('theme entry (ADR-0028)', () => {
       () => window.matchMedia('(prefers-color-scheme: dark)').matches,
     )
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('system'))
     await expect.poll(() => isDark(page)).toBe(osPrefersDark)
   })
@@ -136,12 +133,14 @@ test.describe('theme entry (ADR-0028)', () => {
       .poll(() => page.evaluate(() => window.matchMedia('(prefers-color-scheme: dark)').matches))
       .toBe(true)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     await expect
       .poll(previewTheme)
       .toEqual({ attr: 'dark', darkDisabled: false, lightDisabled: true })
 
     // Switching to "Follow system" still sees the dark OS preference on the first apply.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('system'))
     await expect
       .poll(previewTheme)
@@ -160,6 +159,7 @@ test.describe('theme entry (ADR-0028)', () => {
     const { page } = handle
     await waitForAppReady(page)
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     await expect.poll(() => isDark(page)).toBe(true)
 

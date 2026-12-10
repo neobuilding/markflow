@@ -42,9 +42,9 @@ test.describe('copy a formula as an image (ADR 0020)', () => {
       (f) => window.api.documents.import(f).then((d: any) => d.id),
       file,
     )
-    expect(id).toBeTruthy()
     await page.evaluate((docId) => {
       const w = window as any
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       w.__uiStore.getState().setActiveDocumentId(docId)
       w.__queryClient.invalidateQueries({ queryKey: ['documents'] })
     }, id)

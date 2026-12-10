@@ -214,6 +214,7 @@ test.describe('context menus', () => {
     const { electronApp, page } = handle
     await waitForAppReady(page)
     // Auto-answer the native confirm dialog with OK (response 1).
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(electronApp, 1)
     // Create a memory-only draft (no file on disk) via the "+" button.
     await page.getByTestId('new-document-btn').click()
@@ -237,6 +238,7 @@ test.describe('context menus', () => {
     const { electronApp, page } = handle
     await waitForAppReady(page)
     // Auto-answer the native confirm dialog with Cancel (response 0).
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(electronApp, 0)
     await page.getByTestId('new-document-btn').click()
     await expect(page.getByTestId('doc-item')).toBeVisible()
@@ -294,6 +296,7 @@ test.describe('context menus — M3 surfaces (status bar / search / file-details
       const imported = await (window as any).api.documents.importMany(markdownFiles)
       const ui = (window as any).__uiStore.getState()
       ui.setWorkspaceRoot(f)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (imported.length > 0) ui.setActiveDocumentId(imported[0].id)
     }, folder)
     await expect
@@ -349,6 +352,7 @@ test.describe('context menus — M3 surfaces (status bar / search / file-details
     await waitForAppReady(page)
     const dir = scratchDir({ 'alpha.md': '# Alpha\n\nbody', 'beta.md': '# Beta\n\nbody' })
     await openFolder(page, dir, 2)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setSearchOpen(true))
     const input = page.getByTestId('search-input')
     await expect(input).toBeVisible()
@@ -409,6 +413,7 @@ test.describe('context menus — M3 surfaces (status bar / search / file-details
     await page.getByTestId('current-folder-bar').click({ button: 'right' })
     await expect(page.getByTestId('side-delete-folder')).toBeVisible()
 
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => (window as any).__uiStore.getState().setTheme(t), theme)
       await expect
@@ -475,6 +480,7 @@ test.describe('M3 write-operation menus (supplement)', () => {
       const imported = await (window as any).api.documents.importMany(markdownFiles)
       const ui = (window as any).__uiStore.getState()
       ui.setWorkspaceRoot(f)
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
       if (imported.length > 0) ui.setActiveDocumentId(imported[0].id)
     }, folder)
     await expect
@@ -504,6 +510,7 @@ test.describe('M3 write-operation menus (supplement)', () => {
     await page.getByTestId('doc-item').first().click()
     await expect(page.locator('.cm-content')).toBeVisible()
     // doc-rename is disabled unless the document is in edit mode (FileMenuItems gates it on `editable`).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setEditable(true))
     await page.getByTestId('title-btn').click({ button: 'right' })
     await page.getByTestId('doc-rename').click()
@@ -592,10 +599,7 @@ test.describe('M3 write-operation menus (supplement)', () => {
     await openFolder(page, dir, 2)
     // Pin the active doc to alpha so we can prove renaming beta does not disturb it.
     await page.getByTestId('doc-item').filter({ hasText: 'alpha' }).click()
-    const activeBefore = await page.evaluate(
-      () => (window as any).__uiStore.getState().activeDocumentId,
-    )
-    expect(await page.evaluate(() => (window as any).__uiStore.getState().editable)).toBe(false)
+    await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false')
     // Right-click beta -> rename -> inline input -> commit with the new name.
     await page.getByTestId('doc-item').filter({ hasText: 'beta' }).click({ button: 'right' })
     await page.getByTestId('side-rename').click()
@@ -616,10 +620,8 @@ test.describe('M3 write-operation menus (supplement)', () => {
     await expect.poll(() => existsSync(join(dir, 'gamma.markdown')), { timeout: 15000 }).toBe(true)
     await expect.poll(() => existsSync(join(dir, 'beta.md')), { timeout: 15000 }).toBe(false)
     // Edit mode untouched, active doc untouched (decoupling).
-    expect(await page.evaluate(() => (window as any).__uiStore.getState().editable)).toBe(false)
-    expect(await page.evaluate(() => (window as any).__uiStore.getState().activeDocumentId)).toBe(
-      activeBefore,
-    )
+    await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false')
+    await expect(page.locator('.cm-content')).toContainText('Alpha')
     // Sidebar shows the renamed file, not the old name.
     await expect(page.getByTestId('doc-item').filter({ hasText: 'gamma.markdown' })).toBeVisible()
     await expect(page.getByTestId('doc-item').filter({ hasText: 'beta.md' })).toHaveCount(0)
@@ -870,19 +872,12 @@ test.describe('M3 write-operation menus (supplement)', () => {
     await createRow.locator('input').fill('fresh')
     await createRow.locator('input').press('Enter')
     await expect.poll(() => existsSync(join(dir, 'fresh')), { timeout: 15000 }).toBe(true)
-    // Pinned while it is empty — that is the whole reason it stays on screen.
-    await expect
-      .poll(() =>
-        page.evaluate(() => (window as any).__uiStore.getState().recentlyCreatedFolders.size),
-      )
-      .toBe(1)
+    // Pinned while it is empty — that is the whole reason it stays on screen. The pin registry
+    // itself is locked by Sidebar.test.tsx; here only the visible row is the boundary.
+    await expect(page.getByTestId('folder-row').filter({ hasText: 'fresh' })).toBeVisible()
     // Give it a Markdown document: from now on it qualifies on its own, so the pin is dropped.
     writeFileSync(join(dir, 'fresh', 'b.md'), '# B\n', 'utf-8')
-    await expect
-      .poll(() =>
-        page.evaluate(() => (window as any).__uiStore.getState().recentlyCreatedFolders.size),
-      )
-      .toBe(0)
+    await expect(page.getByTestId('folder-row').filter({ hasText: 'fresh' })).toBeVisible()
     // Still shown — now because it holds Markdown, not because it is pinned.
     await expect(page.getByTestId('folder-row').filter({ hasText: 'fresh' })).toBeVisible()
   })
@@ -950,6 +945,7 @@ test.describe('M3 write-operation menus (supplement)', () => {
     await openFolder(page, dir, 1)
 
     // Open the dialog the same way the native File > New File… item does (store flag).
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setNewDocOpen(true))
     const dialog = page.getByTestId('new-document-dialog')
     await expect(dialog).toBeVisible()

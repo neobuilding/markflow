@@ -33,6 +33,7 @@ test.describe('tooltip — inverted token colours', () => {
   test('dark theme: light bubble, dark text', async () => {
     const { page } = handle
     await waitForAppReady(page)
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setTheme('dark'))
     // Wait for the theme to actually LAND before hovering: the class is toggled on <html> from an
     // effect, and the resulting relayout can move the trigger out from under the pointer — the

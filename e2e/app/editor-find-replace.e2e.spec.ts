@@ -257,6 +257,7 @@ test.describe('find and replace', () => {
 
     // 1) A real Radix dialog. Opened through the store so the test does not depend on whether the
     // Ctrl+N accelerator reaches the renderer — the action under test is still a real key press.
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setNewDocOpen(true))
     await expect(page.getByTestId('new-document-dialog')).toBeVisible()
     await page.keyboard.press(`${mod}+F`)
@@ -280,6 +281,7 @@ test.describe('find and replace', () => {
     // 2) The command palette: not a Radix dialog, it opts in via data-modal-surface.
     await page.keyboard.press('Escape') // close the find panel again
     await expect(page.getByTestId('editor-find')).toBeHidden()
+    // e2e-arrange-hook: deterministic fixture for the behaviour under test
     await page.evaluate(() => (window as any).__uiStore.getState().setSearchOpen(true))
     await expect(page.getByTestId('search-input')).toBeVisible()
     // The guard can only work if the palette actually opts in: assert the marker is really in the

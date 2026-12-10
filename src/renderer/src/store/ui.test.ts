@@ -12,4 +12,14 @@ describe('useUIStore', () => {
     expect(typeof useUIStore).toBe('function')
     expect(typeof useUIStore.getState).toBe('function')
   })
+
+  it('mirrors the editor viewport and exposes the live reader', () => {
+    const reader = () => 240
+    useUIStore.getState().setEditorScrollTop(120)
+    useUIStore.getState().setEditorScrollTopReader(reader)
+    expect(useUIStore.getState().editorScrollTop).toBe(120)
+    expect(useUIStore.getState().editorScrollTopReader?.()).toBe(240)
+    useUIStore.getState().setEditorScrollTopReader(null)
+    expect(useUIStore.getState().editorScrollTopReader).toBeNull()
+  })
 })
