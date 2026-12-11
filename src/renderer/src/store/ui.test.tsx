@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { useUIStore } from './ui'
+import { settleWorkspaceRootTeardown, useUIStore } from './ui'
 import { useTabsStore } from './tabs'
 import { useNavigationHistory } from './navigationHistory'
 // Initialises the i18next singleton so the store's guard prompts are translated rather than
@@ -232,9 +232,57 @@ describe('useUIStore — all setters and toggles', () => {
     expect(useUIStore.getState().activeDocumentId).toBe('x')
     s.setExporting(false)
     s.setExportOpen(true)
-    useUIStore.getState().closeWorkspace()
+    expect(useUIStore.getState().closeWorkspace()).toBe(false)
     expect(useUIStore.getState().activeDocumentId).toBe('x')
     s.setExportOpen(false)
+  })
+
+  it('closeWorkspace reports success only when it actually cleared the workspace', () => {
+    useUIStore.getState().setActiveDocumentId('x')
+    expect(useUIStore.getState().closeWorkspace()).toBe(true)
+    expect(useUIStore.getState().activeDocumentId).toBeNull()
+  })
+
+  it('closeWorkspace clears every unsaved buffer, including ones with no open tab', () => {
+    const s = useUIStore.getState()
+    s.reportUnsavedBuffer('orphan-buffer', '# orphan', 'orphan.md')
+    expect(Object.keys(useUIStore.getState().unsavedBuffers)).toContain('orphan-buffer')
+    expect(useUIStore.getState().closeWorkspace()).toBe(true)
+    expect(useUIStore.getState().unsavedBuffers).toEqual({})
+  })
+
+  it('settleWorkspaceRootTeardown is immediately resolved before any teardown', async () => {
+    await expect(settleWorkspaceRootTeardown()).resolves.toBeUndefined()
+  })
+
+  it('settleWorkspaceRootTeardown resolves after a successful root teardown and swallows rejection', async () => {
+    let finish!: () => void
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    ;(
+      window as unknown as {
+        api: { documents: { setWorkspaceRoot: ReturnType<typeof vi.fn> } }
+      }
+    ).api = { documents: { setWorkspaceRoot: vi.fn(() => gate) } }
+    useUIStore.getState().closeWorkspace()
+    let settled = false
+    void settleWorkspaceRootTeardown().then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    finish()
+    await settleWorkspaceRootTeardown()
+    expect(settled).toBe(true)
+
+    ;(
+      window as unknown as {
+        api: { documents: { setWorkspaceRoot: ReturnType<typeof vi.fn> } }
+      }
+    ).api = { documents: { setWorkspaceRoot: vi.fn(() => Promise.reject(new Error('down'))) } }
+    useUIStore.getState().closeWorkspace()
+    await expect(settleWorkspaceRootTeardown()).resolves.toBeUndefined()
   })
 
   // R5 plan A: with the standalone print PREVIEW window gone, the main window stays interactive
@@ -408,7 +456,7 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     expect(useUIStore.getState().pendingMatch).toEqual({ id: 'b', start: 10, end: 13 })
   })
 
-  it('openDocumentAt reuses the preview tab and records the hit range in global history', async () => {
+  it('openDocumentAt reuses the unpinned tab and records the hit range in global history', async () => {
     useNavigationHistory.getState().reset()
     const get = vi.fn(async () => ({
       id: 'hit-target',
@@ -418,13 +466,13 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     ;(window as unknown as { api: unknown }).api = { documents: { get } }
     const source = useTabsStore.getState().openTab('hit-source', {
       tabId: 'hit-source',
-      preview: true,
+      unpinned: true,
     })
     await expect(
-      useUIStore.getState().openDocumentAt('hit-target', 4, 8, { preview: true }),
+      useUIStore.getState().openDocumentAt('hit-target', 4, 8, { unpinned: true }),
     ).resolves.toBe(true)
     const tabs = useTabsStore.getState()
-    expect(tabs.previewTabId).toBe(source)
+    expect(tabs.unpinnedTabId).toBe(source)
     expect(tabs.tabs).toHaveLength(1)
     expect(tabs.tabs[0].documentId).toBe('hit-target')
     await waitFor(() => {
@@ -443,12 +491,12 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     }
     const source = useTabsStore.getState().openTab('no-title-source', {
       tabId: 'no-title-source',
-      preview: true,
+      unpinned: true,
     })
-    await expect(useUIStore.getState().selectDocument('no-title', { preview: true })).resolves.toBe(
-      true,
-    )
-    expect(useTabsStore.getState().previewTabId).toBe(source)
+    await expect(
+      useUIStore.getState().selectDocument('no-title', { unpinned: true }),
+    ).resolves.toBe(true)
+    expect(useTabsStore.getState().unpinnedTabId).toBe(source)
     expect(useTabsStore.getState().tabs[0].title).toBe('')
   })
 
@@ -458,7 +506,7 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
       documents: { get: vi.fn(async () => ({ id: 'mem-hit', filePath: '' })) },
     }
     await expect(
-      useUIStore.getState().openDocumentAt('mem-hit', 1, 2, { preview: true }),
+      useUIStore.getState().openDocumentAt('mem-hit', 1, 2, { unpinned: true }),
     ).resolves.toBe(true)
     await waitFor(() => expect(useNavigationHistory.getState().entries).toHaveLength(0))
   })
@@ -493,39 +541,39 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
   })
 
   it('selectDocument pins an existing preview on an explicit pinned open', async () => {
-    const id = useTabsStore.getState().openTab('b', { tabId: 'b', preview: true })
-    await expect(useUIStore.getState().selectDocument('b', { preview: false })).resolves.toBe(true)
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    const id = useTabsStore.getState().openTab('b', { tabId: 'b', unpinned: true })
+    await expect(useUIStore.getState().selectDocument('b', { unpinned: false })).resolves.toBe(true)
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     expect(useTabsStore.getState().activeTabId).toBe(id)
   })
 
-  it('selectDocument preview reuses the current preview tab without pinning its source', async () => {
+  it('selectDocument unpinned reuses the current unpinned tab without pinning its source', async () => {
     const get = vi.fn(async () => ({
       id: 'target',
       filePath: 'C:/notes/target.md',
       title: 'target.md',
     }))
     ;(window as unknown as { api: unknown }).api = { documents: { get } }
-    const source = useTabsStore.getState().openTab('source', { tabId: 'source', preview: true })
-    await expect(useUIStore.getState().selectDocument('target', { preview: true })).resolves.toBe(
+    const source = useTabsStore.getState().openTab('source', { tabId: 'source', unpinned: true })
+    await expect(useUIStore.getState().selectDocument('target', { unpinned: true })).resolves.toBe(
       true,
     )
     const tabs = useTabsStore.getState()
     expect(tabs.tabs).toHaveLength(1)
     expect(tabs.tabs[0].documentId).toBe('target')
-    expect(tabs.previewTabId).toBe(source)
+    expect(tabs.unpinnedTabId).toBe(source)
     expect(tabs.tabs[0].id).toBe(source)
-    expect(tabs.activeTabId).toBe(tabs.previewTabId)
+    expect(tabs.activeTabId).toBe(tabs.unpinnedTabId)
   })
 
   it('selectDocument preview activates an already-pinned target without moving the slot', async () => {
-    const source = useTabsStore.getState().openTab('source', { tabId: 'source', preview: true })
+    const source = useTabsStore.getState().openTab('source', { tabId: 'source', unpinned: true })
     const target = useTabsStore.getState().openTab('target', { tabId: 'target', activate: false })
-    await expect(useUIStore.getState().selectDocument('target', { preview: true })).resolves.toBe(
+    await expect(useUIStore.getState().selectDocument('target', { unpinned: true })).resolves.toBe(
       true,
     )
     expect(useTabsStore.getState().activeTabId).toBe(target)
-    expect(useTabsStore.getState().previewTabId).toBe(source)
+    expect(useTabsStore.getState().unpinnedTabId).toBe(source)
   })
 
   it('selectDocument pins a tab that raced in during a pinned lookup', async () => {
@@ -537,11 +585,11 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
         }),
     )
     ;(window as unknown as { api: unknown }).api = { documents: { get } }
-    const pending = useUIStore.getState().selectDocument('race', { preview: false })
-    const racedId = useTabsStore.getState().openTab('race', { tabId: 'race', preview: true })
+    const pending = useUIStore.getState().selectDocument('race', { unpinned: false })
+    const racedId = useTabsStore.getState().openTab('race', { tabId: 'race', unpinned: true })
     resolveDoc({ id: 'race', filePath: 'C:/notes/Race.md', title: 'Race.md' })
     await expect(pending).resolves.toBe(true)
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     expect(useTabsStore.getState().activeTabId).toBe(racedId)
   })
 

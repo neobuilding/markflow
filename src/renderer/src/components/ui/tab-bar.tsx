@@ -50,7 +50,7 @@ export function TabBar(): React.ReactElement {
   const { t } = useT()
   const tabs = useTabsStore((s) => s.tabs)
   const activeTabId = useTabsStore((s) => s.activeTabId)
-  const previewTabId = useTabsStore((s) => s.previewTabId)
+  const unpinnedTabId = useTabsStore((s) => s.unpinnedTabId)
   const activateTab = useTabsStore((s) => s.activateTab)
   const pinTab = useTabsStore((s) => s.pinTab)
   const moveTab = useTabsStore((s) => s.moveTab)
@@ -241,9 +241,9 @@ export function TabBar(): React.ReactElement {
                 <Tab
                   label={tab.title || t('tab.untitled')}
                   active={tab.id === activeTabId}
-                  preview={tab.id === previewTabId}
-                  previewTooltip={t('tab.previewTooltip')}
-                  previewAriaSuffix={t('tab.previewAria')}
+                  unpinned={tab.id === unpinnedTabId}
+                  unpinnedTooltip={t('tab.unpinnedTooltip')}
+                  unpinnedAriaSuffix={t('tab.unpinnedAria')}
                   dirty={useUIStore.getState().isTabDirty(tab.documentId)}
                   external={tab.external}
                   externalAriaLabel={t('editor.externalBadge')}
@@ -258,7 +258,7 @@ export function TabBar(): React.ReactElement {
               </div>
             </ContextMenuTrigger>
             <ContextMenuContent>
-              {tab.id === previewTabId ? (
+              {tab.id === unpinnedTabId ? (
                 <ContextMenuItem data-testid="tab-menu-pin" onSelect={() => pinTab(tab.id)}>
                   {t('tab.pin')}
                 </ContextMenuItem>

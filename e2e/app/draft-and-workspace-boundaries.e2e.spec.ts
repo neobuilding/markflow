@@ -165,16 +165,14 @@ test.describe('tabs followup: draft and workspace boundaries', () => {
     await page.getByTestId('tab-bar').getByRole('tab').filter({ hasText: 'b' }).click()
     await expect(page.locator('.cm-content')).toContainText('background draft')
 
-    // Discard on a second open lands on the new root. F7's visible invariant is folded in
-    // here rather than given its own journey: a switch must never leave a tab strip with no
-    // active tab (a live tab always exists after the swap).
+    // Discard on a second open lands on the new root. F16: a folder open imports c.md into the
+    // sidebar but creates no tab — no first document is auto-opened (ADR-0041 decision 8).
     // e2e-act-exception: os-file-open-event: the OS file-open event has no DOM path
     await handle.electronApp.evaluate((electron: any, folder: string) => {
       electron.BrowserWindow.getAllWindows()[0]?.webContents.send('app:open-paths', [folder])
     }, ws2)
     await expect(page.getByTestId('current-folder-bar')).toHaveText('ws2')
-    const selected = page.getByTestId('tab-bar').locator('[role="tab"][aria-selected="true"]')
-    await expect(selected).toHaveCount(1)
-    await expect(selected).toContainText('c')
+    await expect(page.getByTestId('doc-item').filter({ hasText: 'c' })).toBeVisible()
+    await expect(page.getByTestId('tab-bar').getByRole('tab')).toHaveCount(0)
   })
 })

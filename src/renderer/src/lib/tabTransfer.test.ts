@@ -5,6 +5,12 @@ import { useUIStore } from '../store/ui'
 import { getHistory } from '../store/tabHistory'
 import type { TabHandoff } from '../../../../shared/tabTypes'
 import { DOCS_KEY, queryClient } from '../lib/queryClient'
+import {
+  isWorkspaceOperationPending,
+  __resetWorkspaceTransactionForTests,
+} from './workspaceTransaction'
+import { closeWorkspaceSession, __resetCloseSessionForTests } from './workspaceSession'
+import { t } from '../i18n'
 
 const handoff = (overrides: Partial<TabHandoff> = {}): TabHandoff => ({
   tabId: 'remote-tab',
@@ -45,6 +51,42 @@ describe('tabTransfer (ADR-0040)', () => {
   beforeEach(() => {
     useTabsStore.getState().reset()
     useUIStore.setState({ unsavedBuffers: {}, dirty: false, workspaceRoot: null })
+    __resetCloseSessionForTests()
+    __resetWorkspaceTransactionForTests()
+  })
+
+  it('F14: holds the transaction for the whole handoff, including root hydration', async () => {
+    setupApi()
+    ;(window.api.documents.getWorkspaceRoot as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      '/dest/root',
+    )
+    let finishResolve!: (value: unknown) => void
+    ;(window.api.files.resolvePaths as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise((resolve) => (finishResolve = resolve)),
+    )
+    const accepting = acceptTabHandoff(handoff())
+    expect(isWorkspaceOperationPending()).toBe(true)
+    await vi.waitFor(() => expect(finishResolve).toBeTypeOf('function'))
+    finishResolve({ directories: [], markdownFiles: [] })
+    await accepting
+    expect(isWorkspaceOperationPending()).toBe(false)
+  })
+
+  it('F14: does not consume a pending handoff while the window is closing', async () => {
+    setupApi()
+    const takeHandoff = vi.fn()
+    ;(window.api as unknown as { tabs: unknown }).tabs = { takeHandoff, acceptAck: vi.fn() }
+    let finishConfirm!: (ok: boolean) => void
+    const confirm = vi.fn(() => new Promise<boolean>((resolve) => (finishConfirm = resolve)))
+    ;(window.api as unknown as { dialog: unknown }).dialog = { confirm }
+    useTabsStore.getState().openTab('doc', { title: 'doc.md' })
+    useUIStore.getState().reportUnsavedBuffer('doc', '# dirty', 'doc.md')
+    const closing = closeWorkspaceSession({ t })
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    await consumePendingTabHandoff()
+    expect(takeHandoff).not.toHaveBeenCalled()
+    finishConfirm(false)
+    await closing
   })
 
   it('ADR-0040: accepting a handoff mirrors the destination workspace root', async () => {

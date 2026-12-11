@@ -52,7 +52,7 @@ describe('workspaceExternalDecision', () => {
     await expect(decideExternalFile('D:/other/a.md')).resolves.toBe('keep-workspace')
     expect(navigateToPath).toHaveBeenCalledWith('D:/other/a.md', {
       openMode: 'external-keep',
-      preview: true,
+      unpinned: true,
     })
     expect(api.app.openInNewWindow).not.toHaveBeenCalled()
   })

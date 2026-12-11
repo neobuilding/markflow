@@ -26,10 +26,10 @@ export interface NavigateOptions {
   record?: boolean
   openMode?: OpenMode
   /**
-   * ADR-0041: open the target in the window's replaceable preview slot. A rendered Markdown preview
+   * ADR-0041: open the target in the window's replaceable unpinned slot. A rendered Markdown preview
    * link does NOT pin the source: an unpinned source tab is reused, a pinned source is left alone.
    */
-  preview?: boolean
+  unpinned?: boolean
   /** ADR-0042: tab recorded in the pushed entry; replay activates it when it still exists. */
   tabId?: string
   /** ADR-0042: editor range stored on the entry / restored when replaying. */
@@ -82,8 +82,8 @@ export async function navigateToPath(
   async function activate(): Promise<void> {
     const tabs = useTabsStore.getState()
     const existingTab = tabs.tabs.find((tab) => tab.documentId === activeDoc.id)
-    // ADR-0041/0042: a preview open from the current preview tab reuses that tab id, so the
-    // global stack and its cursor survive. A pinned source gets a new preview tab instead.
+    // ADR-0041/0042: an unpinned open from the current unpinned tab reuses that tab id, so the
+    // global stack and its cursor survive. A pinned source gets a new unpinned tab instead.
     // A history replay prefers the tab that ALREADY displays the target document: Back lands on
     // the source document wherever it is open. Only when no tab has it do we reuse the tab
     // recorded in the entry (even if that tab now shows something else).
@@ -91,13 +91,13 @@ export async function navigateToPath(
       ? tabs.tabs.find((item) => item.id === options.tabId)
       : undefined
     // Entries created before the workspace's first file was recorded have no tabId. When the
-    // active tab is the preview slot, replay must reuse it instead of silently adding a tab.
-    const previewTab =
-      options.record === false && !!tabId && tabs.previewTabId === tabId
+    // active tab is the unpinned slot, replay must reuse it instead of silently adding a tab.
+    const unpinnedTab =
+      options.record === false && !!tabId && tabs.unpinnedTabId === tabId
         ? tabs.tabs.find((item) => item.id === tabId)
         : undefined
-    const replayTab = recordedTab ?? previewTab
-    const previewReuse = options.preview === true && !!tabId && tabs.previewTabId === tabId
+    const replayTab = recordedTab ?? unpinnedTab
+    const unpinnedReuse = options.unpinned === true && !!tabId && tabs.unpinnedTabId === tabId
     const replayReuse = options.record === false && !!replayTab
     let targetTabId: string
     if (existingTab) {
@@ -106,7 +106,7 @@ export async function navigateToPath(
       tabs.replaceDocument(replayTab.id, activeDoc.id)
       tabs.updateTab(replayTab.id, { title: activeDoc.title ?? '' })
       targetTabId = replayTab.id
-    } else if (previewReuse && tabId) {
+    } else if (unpinnedReuse && tabId) {
       tabs.replaceDocument(tabId, activeDoc.id)
       tabs.updateTab(tabId, { title: activeDoc.title ?? '' })
       targetTabId = tabId
@@ -114,13 +114,13 @@ export async function navigateToPath(
       targetTabId = tabs.openTab(activeDoc.id, {
         title: activeDoc.title,
         activate: false,
-        preview: options.preview,
+        unpinned: options.unpinned,
       })
     }
     const history = getHistory(tabId) ?? useNavigationHistory
     if (
       !existingTab &&
-      !previewReuse &&
+      !unpinnedReuse &&
       !replayReuse &&
       fromDoc?.filePath &&
       history.getState().entries.length === 0

@@ -156,17 +156,17 @@ describe('TabBar (ADR-0040)', () => {
     expect(screen.getByRole('tab').getAttribute('aria-label')).toContain('editor.externalBadge')
   })
 
-  it('composes external and preview ARIA label with external state before the preview qualifier', () => {
+  it('composes external and unpinned ARIA label with external state before the unpinned qualifier', () => {
     useTabsStore.getState().openTab('doc-ext', {
       title: 'outside.md',
       tabId: 'ext',
       external: true,
-      preview: true,
+      unpinned: true,
     })
     mount()
     // Both glyphs are aria-hidden, so the root label is their only screen-reader announcement.
     expect(screen.getByRole('tab').getAttribute('aria-label')).toBe(
-      'outside.md editor.externalBadge tab.previewAria',
+      'outside.md editor.externalBadge tab.unpinnedAria',
     )
   })
 
@@ -232,30 +232,30 @@ describe('TabBar (ADR-0040)', () => {
     expect(tabsApi.detach).not.toHaveBeenCalled()
   })
 
-  it('renders the preview tab with italic label, localized ARIA and Pin action', () => {
+  it('renders the unpinned tab with italic label, localized ARIA and Pin action', () => {
     const id = useTabsStore
       .getState()
-      .openTab('doc-a', { title: 'A.md', tabId: 'a', preview: true })
+      .openTab('doc-a', { title: 'A.md', tabId: 'a', unpinned: true })
     mount()
     const tab = screen.getByRole('tab')
-    expect(tab.getAttribute('aria-label')).toContain('tab.previewAria')
+    expect(tab.getAttribute('aria-label')).toContain('tab.unpinnedAria')
     expect(tab.querySelector('.italic')?.textContent).toContain('A.md')
-    expect(tab.querySelector('[title]')?.getAttribute('title')).toContain('tab.previewTooltip')
+    expect(tab.querySelector('[title]')?.getAttribute('title')).toContain('tab.unpinnedTooltip')
     fireEvent.doubleClick(tab)
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     fireEvent.contextMenu(screen.getByRole('tab'))
     expect(screen.queryByTestId('tab-menu-pin')).toBeNull()
     expect(id).toBe('a')
   })
 
-  it('offers Pin only for the current preview and pins it from the menu', () => {
-    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a', preview: true })
+  it('offers Pin only for the current unpinned and pins it from the menu', () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a', unpinned: true })
     useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
     mount()
     fireEvent.contextMenu(screen.getAllByRole('tab')[0])
     expect(screen.getByTestId('tab-menu-pin')).toBeTruthy()
     fireEvent.click(screen.getByTestId('tab-menu-pin'))
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     fireEvent.contextMenu(screen.getAllByRole('tab')[1])
     expect(screen.queryByTestId('tab-menu-pin')).toBeNull()
   })

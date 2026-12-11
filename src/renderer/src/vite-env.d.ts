@@ -136,7 +136,9 @@ export interface Api {
     notifyQuitPending: () => void
   }
   files: {
-    resolvePaths: (paths: string[]) => Promise<{ directories: string[]; markdownFiles: string[] }>
+    resolvePaths: (
+      paths: string[],
+    ) => Promise<{ directories: string[]; markdownFiles: string[]; explicitFiles: string[] }>
     getPathForFile: (file: File) => string
   }
   dialog: {

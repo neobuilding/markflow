@@ -89,7 +89,7 @@ test.describe('window close — unsaved-changes regression', () => {
       await spyConfirmAndTrackPending(handle)
 
       // Mark the workspace dirty via the dev-only __uiStore handle. This is the
-      // exact branch in tryCloseWorkspace() that opens the confirm box.
+      // exact branch in closeWorkspaceSession() that opens the confirm box.
       await page.evaluate(() => {
         const w = window as unknown as {
           __uiStore?: { getState: () => { setDirty: (v: boolean) => void } }
@@ -140,10 +140,10 @@ test.describe('window close — unsaved-changes regression', () => {
 
   test('clean workspace: last-window close still exits promptly when nothing is unsaved', async () => {
     // Regression guard for the fix: disarming the safety net on app:quit-pending
-    // must not break the normal (clean) close path. With no dirty state, the
-    // renderer's tryCloseWorkspace() returns true and immediately calls
-    // allowQuit(), so no app:quit-pending is sent and the window closes (then the
-    // window-all-closed handler calls app.quit() on Win/Linux).
+    // must not break the normal (clean) close path. With no dirty state,
+    // closeWorkspaceSession() still disarms the net, then closes the workspace and
+    // calls allowQuit() once teardown settles; the window closes without waiting
+    // (then window-all-closed calls app.quit() on Win/Linux).
     const handle = await launchApp()
     try {
       const { page } = handle
@@ -160,7 +160,8 @@ test.describe('window close — unsaved-changes regression', () => {
 
       await requestCloseWindow(handle)
 
-      // Must exit well within the 5s safety net (clean path doesn't arm it).
+      // Must exit well within the 5s safety net (the unified adapter disarms it, then
+      // allowQuit() cancels the timer as soon as teardown settles).
       await expect
         .poll(
           async () => {

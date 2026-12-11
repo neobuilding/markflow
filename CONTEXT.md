@@ -90,17 +90,17 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   split mode the rendered pane shows the same region as the editor; neither value is part of
   navigation history. An explicit jump (search hit, history replay) deliberately overrides the
   remembered viewport. Positions belonging to a closed or replaced document are discarded with it.
-- **Preview tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
-  new preview closes the previous one; editing it, double-clicking it, pinning it, or moving it makes
-  it non-preview. Rendered Markdown links open in this slot without pinning their source: an
-  unpinned source is replaced, a pinned source stays open and gains a new preview tab (ADR-0041).
-  _Avoid_: “临时标签页”, “预览标签页” (conflicts with the Markdown preview pane),
+- **Unpinned tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
+  new unpinned open closes the previous one; editing it, double-clicking it, pinning it, or moving it
+  pins it. Rendered Markdown links open in this slot without pinning their source: an
+  unpinned source is replaced, a pinned source stays open and gains a new unpinned tab (ADR-0041).
+  _Avoid_: “临时标签页”, “预览标签页” / “preview tab” (conflicts with the Markdown preview pane),
   “unlocked tab”, “temporary tab”
-- **Pinned tab / non-preview tab (固定标签页)** — any tab that is not the window's preview slot; it
-  stays open until explicitly closed or moved. `Pin / 固定` here means only “make non-preview” and
-  is unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
-- **Preview slot (预览槽位)** — the per-window identity of the current preview tab. Pinned state is
-  derived from this slot, never stored independently on each tab (ADR-0041).
+- **Pinned tab (固定标签页)** — any tab that is not the window's unpinned slot; it stays open until
+  explicitly closed or moved. `Pin / 固定` here means only “make pinned / no longer unpinned” and is
+  unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
+- **Unpinned slot (未固定槽位)** — the per-window identity of the current unpinned tab. Pinned state
+  is derived from this slot, never stored independently on each tab (ADR-0041).
 - **Tab handoff (标签页交接)** — the complete in-memory payload moved between windows on drag/drop:
   tab id, file path, draft body and title, edit state, and the moved tab's current history entry
   as the destination window's first global entry (ADR-0040/0042). A main drag-session token is
@@ -464,9 +464,11 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   yes/no questions. It is a `dialog:confirm` IPC backed by `dialog.showMessageBox` (an app-modal dialog that
   returns focus to the window on close). Native `window.confirm` is **forbidden** for these prompts: it fires
   a WIN-BLUR on Windows that leaves the editor untypeable (see `docs/adr/0009-app-modal-dialogs.md`).
-- **tryCloseWorkspace (unified unsaved-close path)** — closing a single tab uses its own per-document
+- **closeWorkspaceSession (unified unsaved-close path)** — closing a single tab uses its own per-document
   prompt; closing the workspace or window uses **one aggregate prompt listing every dirty tab**
-  (ADR-0040; Cancel vetoes the whole close, no Save All). There is no application-level quit path:
+  (ADR-0040; Cancel vetoes the whole close, no Save All). Repeated close requests merge into that
+  same prompt instead of re-asking; the window-close adapter defers main's 5s watchdog on every
+  refusal and calls `allowQuit` only after the root teardown settles. There is no application-level quit path:
   closing a window prompts and closes **only that window** via the routed `app:request-quit` →
   `app:quit-pending` / `app:quit-allowed` handshake. Closing the last window quits the process on
   Windows/Linux but keeps it alive on macOS. When the OS terminates the app (macOS Dock Quit),

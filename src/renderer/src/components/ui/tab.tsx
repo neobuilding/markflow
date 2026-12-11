@@ -16,10 +16,10 @@ export interface TabProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'on
   externalAriaLabel?: string
   closable?: boolean
   closeLabel?: string
-  /** ADR-0041: unpinned/preview state. Text stays unchanged; only the style and helpers differ. */
-  preview?: boolean
-  previewTooltip?: string
-  previewAriaSuffix?: string
+  /** ADR-0041: pinned/unpinned state. Text stays unchanged; only the style and helpers differ. */
+  unpinned?: boolean
+  unpinnedTooltip?: string
+  unpinnedAriaSuffix?: string
   onClose?: () => void
   /** Forwarded to the tab strip's keyboard handler (arrow keys). */
   onActivate?: () => void
@@ -37,9 +37,9 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
       externalAriaLabel,
       closable = true,
       closeLabel = 'Close tab',
-      preview = false,
-      previewTooltip,
-      previewAriaSuffix,
+      unpinned = false,
+      unpinnedTooltip,
+      unpinnedAriaSuffix,
       onClose,
       onActivate,
       className,
@@ -57,17 +57,17 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
       draggable
       data-active={active || undefined}
       data-dirty={dirty || undefined}
-      data-preview={preview || undefined}
+      data-unpinned={unpinned || undefined}
       // ADR-0040/0041: keep the document title first so the accessible name always identifies
-      // the document, then external state, then the transient preview qualifier. Both glyphs
+      // the document, then external state, then the transient unpinned qualifier. Both glyphs
       // are aria-hidden, so this is their only announcement. Unset when neither state applies
       // preserves the native accessible name derived from the label text.
       aria-label={
-        preview || external
+        unpinned || external
           ? [
               label,
               external ? externalAriaLabel : undefined,
-              preview ? previewAriaSuffix : undefined,
+              unpinned ? unpinnedAriaSuffix : undefined,
             ]
               .filter(Boolean)
               .join(' ')
@@ -102,15 +102,15 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
         />
       ) : null}
       <span
-        className={cn('min-w-0 flex-1 truncate', preview && 'italic')}
-        title={preview && previewTooltip ? `${label}${previewTooltip}` : label}
+        className={cn('min-w-0 flex-1 truncate', unpinned && 'italic')}
+        title={unpinned && unpinnedTooltip ? `${label}${unpinnedTooltip}` : label}
       >
         {label}
         {external ? (
           <span
             data-testid="tab-external-badge"
             aria-hidden="true"
-            className="ml-1 text-[10px] opacity-60"
+            className="ml-1 text-2xs opacity-60"
           >
             ↗
           </span>

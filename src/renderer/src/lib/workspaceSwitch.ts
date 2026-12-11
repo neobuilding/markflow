@@ -13,6 +13,8 @@ import { useTabsStore } from '../store/tabs'
 import { t } from '../i18n'
 import { showCloseAllTabsDialog } from './closeTabDialog'
 import { neighbourAfterRemove } from './tabList'
+import { runWorkspaceOperation } from './workspaceTransaction'
+import { applyWorkspaceRoot, waitForDialogIdle } from './workspaceSession'
 
 export interface SwitchWorkspaceOptions {
   /** How the resulting navigation was opened; replayed verbatim by Back/Forward. */
@@ -60,11 +62,23 @@ export async function switchWorkspace(
   nextRoot: string,
   options: SwitchWorkspaceOptions = {},
 ): Promise<boolean> {
-  const ui = useUIStore.getState()
-  if (selectFileLocked(ui)) return false
+  // Keep the synchronous capability-lock refusal of the original entry point, then serialize the
+  // whole swap (F14): open/close/handoff cannot interleave with any of its IPC awaits.
+  if (selectFileLocked(useUIStore.getState())) return false
+  return runWorkspaceOperation(async () => {
+    await waitForDialogIdle()
+    // A save/export may have started while an unrelated dialog was up.
+    if (selectFileLocked(useUIStore.getState())) return false
+    return switchWorkspaceBody(nextRoot, options)
+  })
+}
 
+async function switchWorkspaceBody(
+  nextRoot: string,
+  options: SwitchWorkspaceOptions,
+): Promise<boolean> {
   const tabs = useTabsStore.getState().tabs
-  const activeId = ui.activeDocumentId
+  const activeId = useUIStore.getState().activeDocumentId
   const targetPath = options.openPath ?? null
   const replayTabId = options.replayTabId ?? null
 
@@ -87,11 +101,13 @@ export async function switchWorkspace(
     if (options.record !== false) {
       useNavigationHistory.getState().updateCurrentPosition(useUIStore.getState().editorSelection)
     }
+    // ADR-0042: ONE global stack. The legacy branch used to leave stale in-place entries from the
+    // old root replayable after an empty switch; external-switch entries must survive the prune.
+    useNavigationHistory.getState().pruneOutOfRoot(nextRoot)
     // The tab that will DISPLAY the pushed entry (a fresh openTab here, since none existed).
     let displayedTabId: string | null = null
     const opened = await withoutHistoryRecording(async () => {
-      await window.api.documents.setWorkspaceRoot(nextRoot)
-      useUIStore.getState().setWorkspaceRoot(nextRoot)
+      await applyWorkspaceRoot(nextRoot)
       const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
       const caseSensitive = pathCaseSensitive()
       const forwardSlashes = (path: string) => path.replace(/\\/g, '/')
@@ -110,14 +126,14 @@ export async function switchWorkspace(
       if (targetPath) {
         const doc = await window.api.documents.import(targetPath)
         if (doc) {
-          // No tab existed before the switch; opening the imported doc recreates the
-          // pre-ADR single-document state for legacy callers. Without an active document
-          // no tab is created (ADR-0040 §3 decision 3; ADR-0042) and the entry is recorded tab-less.
-          if (activeId)
-            displayedTabId = useTabsStore.getState().openTab(doc.id, {
-              title: doc.title,
-              preview: true,
-            })
+          // An explicit targetPath (the four-way "switch workspace here" choice, or a replayed
+          // external-switch entry) is NOT a "first file of a new root": the user named this file.
+          // F16 removed the old `activeId` condition, which silently imported the file but opened
+          // no tab when the workspace was empty and recorded a tab-less history entry.
+          displayedTabId = useTabsStore.getState().openTab(doc.id, {
+            title: doc.title,
+            unpinned: true,
+          })
           return { path: targetPath, title: doc.title }
         }
       }
@@ -126,7 +142,7 @@ export async function switchWorkspace(
         if (doc) {
           displayedTabId = useTabsStore
             .getState()
-            .openTab(doc.id, { title: doc.title, preview: true })
+            .openTab(doc.id, { title: doc.title, unpinned: true })
           if (buffer) {
             useUIStore
               .getState()
@@ -148,7 +164,7 @@ export async function switchWorkspace(
         replayRoot:
           options.replayRoot ?? (options.openMode === 'external-switch' ? nextRoot : undefined),
         title: opened.title,
-        tabId: displayedTabId ?? tabId,
+        tabId: displayedTabId,
       })
     }
     return true
@@ -215,7 +231,7 @@ export async function switchWorkspace(
   }
   // ADR-0042: ONE global stack — prune once, not once per tab.
   useNavigationHistory.getState().pruneOutOfRoot(nextRoot)
-  // The tab that will DISPLAY the pushed entry: the replay target, a fresh preview tab,
+  // The tab that will DISPLAY the pushed entry: the replay target, a fresh unpinned tab,
   // or the kept active tab when no explicit target was named.
   // ADR-0042 §3: a replay must ACTIVATE the tab recorded in the entry; keeping whatever tab
   // happened to be active is not enough (it can even be null after `removeTabs`).
@@ -229,8 +245,7 @@ export async function switchWorkspace(
     }
   }
   const opened = await withoutHistoryRecording(async () => {
-    await window.api.documents.setWorkspaceRoot(nextRoot)
-    useUIStore.getState().setWorkspaceRoot(nextRoot)
+    await applyWorkspaceRoot(nextRoot)
 
     const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
     const caseSensitive = pathCaseSensitive()
@@ -276,7 +291,7 @@ export async function switchWorkspace(
           tabsStore.updateTab(replayTabId, { title: doc.title, external: false })
           displayedTabId = replayTabId
         } else {
-          displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, preview: true })
+          displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, unpinned: true })
         }
         // Activate the replay target BEFORE ensureActiveTab(): that helper is only a
         // post-removal fallback and no-ops while any tab is active. Normal navigation must

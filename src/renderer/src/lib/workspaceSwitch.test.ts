@@ -4,6 +4,7 @@ import { useUIStore } from '../store/ui'
 import { useNavigationHistory } from '../store/navigationHistory'
 import { useTabsStore } from '../store/tabs'
 import { getHistory, seedHistory } from '../store/tabHistory'
+import { isWorkspaceOperationPending } from './workspaceTransaction'
 import '../i18n'
 
 // The workspace switch is a TRANSACTION owned by one service: lock check → conditional unsaved
@@ -662,15 +663,17 @@ describe('switchWorkspace', () => {
     expect(useUIStore.getState().unsavedBuffers['new-C:/notes/a.md']?.title).toBe('C:/notes/a.md')
   })
 
-  it('ADR-0040: legacy no-document target import needs no tab', async () => {
+  it('F16: an explicit targetPath opens its tab even in an empty legacy workspace', async () => {
     api.documents.import.mockImplementation(async (path: string) => doc('imported', path))
     await expect(switchWorkspace('D:/other', { openPath: 'D:/other/picked.md' })).resolves.toBe(
       true,
     )
-    expect(useTabsStore.getState().tabs).toHaveLength(0)
+    const tabs = useTabsStore.getState().tabs
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0].documentId).toBe('imported')
     expect(paths()).toEqual(['D:/other/picked.md'])
-    // ADR-0040 §3 decision 3 (ADR-0042): no active document ⇒ no tab; the entry is recorded without a tabId.
-    expect(history()[0].tabId).toBeUndefined()
+    // The explicit target is a document navigation, so its entry must carry a real tab id.
+    expect(history()[0].tabId).toBe(tabs[0].id)
   })
 
   it('ADR-0040: target navigation with no active tab uses the default history stack', async () => {
@@ -691,5 +694,49 @@ describe('switchWorkspace', () => {
 
     await expect(switchWorkspace('C:/notes', { openMode: 'external-switch' })).resolves.toBe(true)
     expect(paths()).toEqual([])
+  })
+
+  it('F14: holds the workspace transaction across every IPC await', async () => {
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    let finishGet!: (value: Doc) => void
+    api.documents.get.mockImplementationOnce(
+      () => new Promise<Doc>((resolve) => (finishGet = resolve)),
+    )
+    const switching = switchWorkspace('C:/notes')
+    expect(isWorkspaceOperationPending()).toBe(true)
+    await vi.waitFor(() => expect(finishGet).toBeTypeOf('function'))
+    finishGet(doc('a', 'C:/notes/sub/a.md'))
+    await switching
+    expect(isWorkspaceOperationPending()).toBe(false)
+  })
+
+  it('F14: refuses a switch whose lock flips while an unrelated dialog closes', async () => {
+    useUIStore.setState({ dialogOpen: true })
+    const switching = switchWorkspace('C:/notes')
+    await Promise.resolve()
+    useUIStore.setState({ saving: true, dialogOpen: false })
+    await expect(switching).resolves.toBe(false)
+    expect(api.documents.get).not.toHaveBeenCalled()
+    useUIStore.setState({ saving: false })
+  })
+
+  it('F14: releases the transaction on Cancel, IPC failure and capability-lock refusal', async () => {
+    useUIStore.setState({ printing: true })
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(false)
+    expect(isWorkspaceOperationPending()).toBe(false)
+
+    useUIStore.setState({ printing: false })
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    useUIStore.getState().reportUnsavedBuffer('a', '# dirty', 'a.md')
+    api.dialog.confirm.mockResolvedValueOnce(false)
+    await expect(switchWorkspace('D:/outside')).resolves.toBe(false)
+    expect(isWorkspaceOperationPending()).toBe(false)
+
+    useTabsStore.getState().reset()
+    api.documents.setWorkspaceRoot.mockRejectedValueOnce(new Error('ipc down'))
+    await expect(switchWorkspace('C:/notes')).rejects.toThrow('ipc down')
+    expect(isWorkspaceOperationPending()).toBe(false)
+    api.documents.setWorkspaceRoot.mockReset()
+    api.documents.setWorkspaceRoot.mockResolvedValue(undefined)
   })
 })

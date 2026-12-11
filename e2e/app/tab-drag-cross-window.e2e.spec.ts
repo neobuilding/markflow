@@ -59,14 +59,15 @@ test.describe('tab drag cross-window', () => {
     const windows = await handle.page.evaluate(() => window.api.tabs.listWindows())
     const targetId = windows[0].id
 
-    const tabId = await handle.page.evaluate(async () => {
-      const docs = await window.api.documents.list()
+    const docs = await handle.page.evaluate(() => window.api.documents.list())
+    const tabId = await handle.page.evaluate(async (firstDoc) => {
       const w = window as any
       w.__tabs.getState().reset()
-      const id = w.__tabs.getState().openTab(docs[0].id, { title: docs[0].title })
+      const id = w.__tabs.getState().openTab(firstDoc.id, { title: firstDoc.title })
       w.__tabs.getState().activateTab(id)
       return id
-    })
+    }, docs[0])
+    const movedTitle = await handle.page.getByTestId('tab-bar').getByRole('tab').first().innerText()
 
     await handle.page.evaluate(
       async ({ tabId, targetWindowId }) => {
@@ -94,8 +95,13 @@ test.describe('tab drag cross-window', () => {
       },
       { tabId, targetWindowId: targetId },
     )
-    // The target window already had its own tab; the handoff adds the moved one.
+    // The target window opened its OWN named file (b.md): with ADR-0041 decision 8 a named file
+    // opens in an editor, so it already has that tab. The handoff delivers the MOVED document
+    // (a.md) as a second, pinned tab — it must arrive and be displayed.
     await expect(second.getByTestId('tab-bar').getByRole('tab')).toHaveCount(2)
+    await expect(
+      second.getByTestId('tab-bar').getByRole('tab').filter({ hasText: movedTitle }),
+    ).toHaveCount(1)
     await expect(second.locator('.cm-content')).toBeVisible()
   })
 })

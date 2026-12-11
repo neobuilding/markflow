@@ -37,6 +37,7 @@ describe('files handlers', () => {
     expect(handlers['files:resolve-paths'](null, [])).toEqual({
       directories: [],
       markdownFiles: [],
+      explicitFiles: [],
     })
   })
 
@@ -45,10 +46,14 @@ describe('files handlers', () => {
     const out = handlers['files:resolve-paths'](null, [root]) as {
       directories: string[]
       markdownFiles: string[]
+      explicitFiles: string[]
     }
     expect(out.directories).toContain(root)
     expect(out.markdownFiles).toContain(join(root, 'a.md'))
     expect(out.markdownFiles).not.toContain(join(root, 'b.txt'))
+    // A directory is not an explicitly named FILE: nothing may open as a document tab (ADR-0041
+    // decision 8). Only files the user named may become tabs.
+    expect(out.explicitFiles).toEqual([])
   })
 
   it('for a single .md file, also imports siblings in its directory', () => {
@@ -56,10 +61,38 @@ describe('files handlers', () => {
     const out = handlers['files:resolve-paths'](null, [join(root, 'a.md')]) as {
       directories: string[]
       markdownFiles: string[]
+      explicitFiles: string[]
     }
     expect(out.markdownFiles).toContain(join(root, 'a.md'))
     expect(out.markdownFiles).toContain(join(root, 'sibling.md'))
     expect(out.directories).toContain(root)
+  })
+
+  it('reports the explicitly named markdown file apart from its expanded siblings', () => {
+    // ADR-0041 decision 8: the FILE the user named must open in an editor; the siblings the
+    // handler expands for the sidebar must not. The renderer decides tabs from this list.
+    seed(['a.md', 'sibling.md'])
+    const out = handlers['files:resolve-paths'](null, [join(root, 'a.md')]) as {
+      directories: string[]
+      markdownFiles: string[]
+      explicitFiles: string[]
+    }
+    expect(out.explicitFiles).toEqual([join(root, 'a.md')])
+    expect(out.explicitFiles).not.toContain(join(root, 'sibling.md'))
+  })
+
+  it('reports every explicitly named markdown file of a multi-file selection', () => {
+    seed(['a.md', 'b.md', 'c.txt'])
+    const out = handlers['files:resolve-paths'](null, [
+      join(root, 'a.md'),
+      join(root, 'b.md'),
+      join(root, 'c.txt'),
+    ]) as {
+      directories: string[]
+      markdownFiles: string[]
+      explicitFiles: string[]
+    }
+    expect(out.explicitFiles).toEqual([join(root, 'a.md'), join(root, 'b.md')])
   })
 
   it('ignores non-markdown single files', () => {

@@ -356,8 +356,8 @@ export function MarkdownPreview({ content, doc }: MarkdownPreviewProps): React.R
       await followPreviewLink(target, {
         listDocuments: () => window.api.documents.list(),
         importDocument: async (path) => window.api.documents.import(path),
-        selectDocument: (id) => useUIStore.getState().selectDocument(id, { preview: true }),
-        navigateToDocument: (path) => navigateToPath(path, { preview: true }),
+        selectDocument: (id) => useUIStore.getState().selectDocument(id, { unpinned: true }),
+        navigateToDocument: (path) => navigateToPath(path, { unpinned: true }),
         openExternal: (url) => void window.api.app.openExternal(url),
         openLocalFile: (path) => void window.api.app.openPath(path),
         copyTarget: (text) => void window.api.clipboard.writeText(text),

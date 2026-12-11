@@ -3,12 +3,23 @@ import { useTabsStore } from '../store/tabs'
 import { useUIStore } from '../store/ui'
 import { disposeHistory, seedHistory } from '../store/tabHistory'
 import { DOCS_KEY, queryClient } from '../lib/queryClient'
+import { runWorkspaceOperation } from './workspaceTransaction'
+import { isCloseSessionPending } from './workspaceSession'
 
 // ADR-0040 §3 decision 5: seed a destination tab from a complete handoff. The destination
 // re-imports the file to get its own document id, but keeps the stable tab id and
 // the whole history/draft so a cross-window move is a move, not a copy.
 
 export async function acceptTabHandoff(handoff: TabHandoff): Promise<void> {
+  // F14: a handoff changes root/tabs/history in the destination window, so it must queue behind
+  // (and ahead of) every open/switch/close. Otherwise a late handoff can resurrect a workspace
+  // that a close just tore down.
+  return runWorkspaceOperation(async () => {
+    await acceptTabHandoffBody(handoff)
+  })
+}
+
+async function acceptTabHandoffBody(handoff: TabHandoff): Promise<void> {
   // A detached window's main-process context already has the root (set by createWindow), but the
   // renderer store starts empty and only learns a root from an explicit folder-open. Mirror it
   // here so the destination shows the workspace, not just the tab (ADR-0040 §3 decision 5).
@@ -44,7 +55,7 @@ export async function acceptTabHandoff(handoff: TabHandoff): Promise<void> {
     external: handoff.external,
     activate: true,
     // ADR-0041: a transferred tab is explicit and must never remain replaceable in the target.
-    preview: false,
+    unpinned: false,
   })
   seedHistory(tabId, handoff.history, handoff.cursor)
   if (handoff.content !== null) {
@@ -65,6 +76,9 @@ export async function acceptTabHandoff(handoff: TabHandoff): Promise<void> {
  * the new window blank; the second call simply sees null and is a no-op.
  */
 export async function consumePendingTabHandoff(): Promise<void> {
+  // A window being closed must not rebuild tabs/root from a pending handoff. StrictMode's second
+  // call is still safe: `takeHandoff` is one-shot and returns null there.
+  if (isCloseSessionPending()) return
   const pending = await window.api?.tabs?.takeHandoff?.()
   if (!pending) return
   await acceptTabHandoff(pending.handoff)

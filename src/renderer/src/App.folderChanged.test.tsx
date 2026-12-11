@@ -14,7 +14,12 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
 import { useUIStore } from './store/ui'
 import { useTabsStore } from './store/tabs'
-import { confirmAndDiscardDirtyTabs } from './lib/discardDirtyTabs'
+import { confirmAndDiscardDirtyTabs, __resetDiscardForTests } from './lib/discardDirtyTabs'
+import { __resetCloseSessionForTests } from './lib/workspaceSession'
+import {
+  __resetWorkspaceTransactionForTests,
+  runWorkspaceOperation,
+} from './lib/workspaceTransaction'
 import { t } from './i18n'
 import { queryClient, DOCS_KEY } from './lib/queryClient'
 
@@ -508,5 +513,124 @@ describe('App — deferred close retry (dialogOpen subscription)', () => {
     await vi.waitFor(() => expect(dialogConfirm).toHaveBeenCalledTimes(2))
     expect(appApi.allowQuit).not.toHaveBeenCalled()
     expect(useUIStore.getState().unsavedBuffers['doc-a']?.content).toBe('# kept')
+  })
+})
+
+describe('App — F14/F15 unified close adapters', () => {
+  let menuCbs: Record<string, Array<() => void>> = {}
+
+  function mountWithCloseApis(): void {
+    menuCbs = {}
+    quitCbs = []
+    const noop = () => () => {}
+    ;(window as unknown as { api: unknown }).api = {
+      onFolderChanged: noop,
+      onDocumentRefresh: noop,
+      onFileChanged: noop,
+      onOpenPaths: noop,
+      onMenuEvent: (name: string, cb: () => void) => {
+        menuCbs[name] = [...(menuCbs[name] ?? []), cb]
+        return () => {
+          menuCbs[name] = (menuCbs[name] ?? []).filter((item) => item !== cb)
+        }
+      },
+      onAppRequestQuit: (cb: () => void) => {
+        quitCbs.push(cb)
+        return () => {
+          quitCbs = quitCbs.filter((item) => item !== cb)
+        }
+      },
+      app: appApi,
+      documents: {
+        list: listSpy,
+        get: vi.fn(async (id: string) => ({
+          id,
+          filePath: 'C:/old/a.md',
+          title: 'a.md',
+          content: '',
+          memoryOnly: false,
+        })),
+        create: createSpy,
+        delete: vi.fn(async () => undefined),
+        setWorkspaceRoot: vi.fn(async () => undefined),
+        eol: vi.fn(async () => '\n'),
+        import: vi.fn(async (path: string) => ({
+          id: `imported-${path}`,
+          filePath: path,
+          title: 'a.md',
+          content: '',
+          memoryOnly: false,
+        })),
+        importMany: vi.fn(async () => []),
+      },
+      files: {
+        resolvePaths: vi.fn(async () => ({ directories: [], markdownFiles: [] })),
+      },
+      dialog: { confirm: dialogConfirm },
+      menu: menuApi,
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    )
+  }
+
+  beforeEach(() => {
+    __resetCloseSessionForTests()
+    __resetWorkspaceTransactionForTests()
+    __resetDiscardForTests()
+    appApi.notifyQuitPending.mockClear()
+    appApi.allowQuit.mockClear()
+    dialogConfirm.mockClear()
+    useTabsStore.getState().reset()
+    useUIStore.setState({
+      unsavedBuffers: {},
+      dirty: false,
+      dialogOpen: false,
+      workspaceRoot: null,
+      activeDocumentId: null,
+      printing: false,
+      exporting: false,
+      exportOpen: false,
+    })
+  })
+
+  it('quit waits for an in-flight workspace operation, then closes once without reviving the root', async () => {
+    mountWithCloseApis()
+    let release!: () => void
+    const busy = runWorkspaceOperation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+
+    quitCbs[0]()
+    expect(appApi.notifyQuitPending).toHaveBeenCalled()
+    expect(appApi.allowQuit).not.toHaveBeenCalled()
+
+    release()
+    await busy
+    await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
+    expect(useTabsStore.getState().tabs).toEqual([])
+  })
+
+  it('menu close-workspace and X merge into one confirmation and one allowQuit', async () => {
+    mountWithCloseApis()
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    useUIStore.getState().reportUnsavedBuffer('a', '# draft', 'a.md')
+    expect(menuCbs['close-workspace']).toHaveLength(1)
+
+    menuCbs['close-workspace'][0]()
+    quitCbs[0]()
+    await vi.waitFor(() => expect(dialogConfirm).toHaveBeenCalledTimes(1))
+
+    finishFirstConfirm(true)
+    await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
+    expect(dialogConfirm).toHaveBeenCalledTimes(1)
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
   })
 })

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from 'react'
-import { useUIStore, selectFileLocked, confirmWithLock } from './store/ui'
+import { useUIStore, confirmWithLock } from './store/ui'
 import { useOpenPaths, createDraft, useHasMemoryOnlyDraft } from './hooks/useDocuments'
 import { Sidebar } from './components/sidebar/Sidebar'
 import { EditorPane } from './components/editor/EditorPane'
@@ -24,7 +24,7 @@ import type { Locale } from './i18n'
 import { acceptTabHandoff, consumePendingTabHandoff, removeTransferredTab } from './lib/tabTransfer'
 import { detachTabToNewWindow, listOtherWindows, moveTabToWindow } from './lib/tabTransferActions'
 import { useTabsStore } from './store/tabs'
-import { confirmAndDiscardDirtyTabs, discardSettled } from './lib/discardDirtyTabs'
+import { closeWorkspaceSession } from './lib/workspaceSession'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from './components/ui/dialog'
 import type { TabWindowInfo } from '../../../shared/tabTypes'
 
@@ -33,7 +33,7 @@ export default function App(): React.ReactElement {
   const theme = useUIStore((s) => s.theme)
   // Actions are stable references created once by the store initializer, so reading them via
   // getState() avoids an unnecessary subscription (Vercel rerender-defer-reads).
-  const { setNewDocOpen, toggleSidebar, closeWorkspace } = useUIStore.getState()
+  const { setNewDocOpen, toggleSidebar } = useUIStore.getState()
   // Read at the app root so the native menu mirrors the same "at most one draft" rule as the
   // toolbar buttons; the list query is shared with the sidebar, so this adds no fetch.
   const draftExists = useHasMemoryOnlyDraft()
@@ -50,70 +50,6 @@ export default function App(): React.ReactElement {
     if (await maybeDecideExternalPaths(paths)) return
     openPathsMutRef.current.mutate(paths)
   }, [])
-
-  // Try to close the workspace, running the SAME unsaved-changes prompt used by the
-  // "close workspace" menu item. Returns true if the workspace was actually closed
-  // (or didn't need to be). Used by the menu and by the main process's window-close
-  // request (`app:request-quit`); in both cases the prompt is identical.
-  //
-  // `quit` tells the two callers apart:
-  //   - true  — the MAIN process requested a WINDOW close (`app:request-quit`). The
-  //             handshake (`notifyQuitPending` / `allowQuit`) belongs to that request:
-  //             allowQuit lets THAT window close; it does not quit the app or other windows.
-  //   - false — the "Close Workspace" MENU action, which closes the workspace in THIS
-  //             window only and leaves the window (and every other window) open.
-  const tryCloseRef = useRef<(quit: boolean) => boolean>(() => false)
-  const tryCloseWorkspace = useCallback(
-    (quit: boolean): boolean => {
-      const st = useUIStore.getState()
-      // ADR-0040 §3 decision 6: the capability lock (now including `saving`) and a stacked
-      // native dialog both refuse the close. Disarm main's 5s safety net on EVERY
-      // refusal, otherwise the renderer would be force-closed with dirty tabs.
-      if (selectFileLocked(st)) {
-        if (quit) window.api.app.notifyQuitPending()
-        return false
-      }
-      if (st.dialogOpen) {
-        // Do not stack a second native dialog. Disarm main's safety net, then retry once
-        // when the first dialog releases the lock (ADR-0040 §3 decision 6).
-        if (quit) window.api.app.notifyQuitPending()
-        const unsubscribe = useUIStore.subscribe((next) => {
-          if (next.dialogOpen) return
-          unsubscribe()
-          // The dialog lock is released before the discard transaction finishes cleaning tabs.
-          // Waiting on discardSettled() keeps this retry out of that half-cleaned window.
-          // A Cancel also settles the transaction, so the retry can then legitimately ask again
-          // — this is a SECOND close request, not a stacked duplicate of the first prompt.
-          void discardSettled().then(() => tryCloseRef.current(quit))
-        })
-        return false
-      }
-      // A dirty BACKGROUND tab must veto the whole close too — never trust the
-      // global `dirty` mirror alone.
-      const dirtyTabs = useTabsStore.getState().tabs.filter((tab) => st.isTabDirty(tab.documentId))
-      // When no tab is open but the global dirty mirror is set (legacy/direct setter flows),
-      // the active document's own draft still has to veto the close.
-      const hasDirty = dirtyTabs.length > 0 || st.dirty
-      if (!hasDirty) {
-        closeWorkspace()
-        return true
-      }
-      // Keep the synchronous boolean contract: notify main, open ONE aggregate dialog, return
-      // false immediately. The shared helper discards every dirty tab on Discard only.
-      if (quit) window.api.app.notifyQuitPending()
-      void confirmAndDiscardDirtyTabs(t).then((ok) => {
-        if (!ok) return
-        closeWorkspace()
-        if (quit) window.api.app.allowQuit()
-      })
-      return false
-    },
-    [closeWorkspace],
-  )
-
-  useEffect(() => {
-    tryCloseRef.current = tryCloseWorkspace
-  }, [tryCloseWorkspace])
 
   useEffect(() => {
     // `window.matchMedia` is not guaranteed to exist outside a browser engine (jsdom does not
@@ -295,7 +231,7 @@ export default function App(): React.ReactElement {
       void openPathsWithDecision(paths)
     })
     const removeClose = window.api.onMenuEvent('close-workspace', () => {
-      tryCloseWorkspace(false)
+      void closeWorkspaceSession({ t })
     })
     const removeCloseFile = window.api.onMenuEvent('close-file', async () => {
       if (blocked()) return
@@ -350,7 +286,7 @@ export default function App(): React.ReactElement {
     const removeRevealFile = window.api.onRevealFile
       ? window.api.onRevealFile((filePath) => {
           if (blocked()) return
-          void navigateToPath(filePath, { preview: true })
+          void navigateToPath(filePath, { unpinned: true })
         })
       : () => {}
     return () => {
@@ -370,14 +306,7 @@ export default function App(): React.ReactElement {
       removeSelectAll()
       removeTogglePreview()
     }
-  }, [
-    setNewDocOpen,
-    toggleSidebar,
-    openPathsMut,
-    closeWorkspace,
-    tryCloseWorkspace,
-    openPathsWithDecision,
-  ])
+  }, [setNewDocOpen, toggleSidebar, openPathsMut, openPathsWithDecision])
 
   // ── i18n: keep the UI language in sync with the native menu ─────────────
   // When the user picks a language in the native menu, the main process sends
@@ -470,6 +399,22 @@ export default function App(): React.ReactElement {
     window.api.menu.setHasDraft(draftExists)
   }, [draftExists])
 
+  // F14/F15: File > Close Workspace and the main process's window-close request are two adapters
+  // over the SAME close-session core. Only the window-close adapter owns the main-process handshake:
+  // `notifyQuitPending` disarms the 5s watchdog on every deferral, `allowQuit` runs once after the
+  // workspace (including root teardown) is really gone. There is deliberately no outer allowQuit.
+  useEffect(() => {
+    if (!window.api?.onAppRequestQuit) return
+    const remove = window.api.onAppRequestQuit(() => {
+      void closeWorkspaceSession({
+        t,
+        onDeferred: () => window.api.app.notifyQuitPending(),
+        onClosed: () => window.api.app.allowQuit(),
+      })
+    })
+    return () => remove()
+  }, [])
+
   // ADR-0040: a cross-window drop / detached tab arrives here. Seed the tab with its
   // draft and history, then ACK so the source releases its own copy. A new window reads
   // the handoff from main directly (tabs:take-handoff) instead of this event.
@@ -512,19 +457,6 @@ export default function App(): React.ReactElement {
     ]
     return () => unsubs.forEach((unsub) => unsub())
   }, [])
-
-  // When the main process requests THIS window to close, run the exact same "close workspace"
-  // flow (with its unified unsaved-changes prompt). If the user confirms (or there's nothing to
-  // save), tell the main process it may close that window; otherwise we simply don't reply and
-  // the window stays open. New (memory-only) docs and edits to existing files are treated
-  // identically — no special close prompt.
-  useEffect(() => {
-    if (!window.api?.onAppRequestQuit) return
-    const remove = window.api.onAppRequestQuit(() => {
-      if (tryCloseWorkspace(true)) window.api.app.allowQuit()
-    })
-    return () => remove()
-  }, [tryCloseWorkspace])
 
   // When files are added/removed in the directory of an open document, refresh the sidebar
   // list. This does not prompt to reload the active document (that is onFileChanged's job)

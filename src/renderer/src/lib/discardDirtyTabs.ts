@@ -30,7 +30,10 @@ export function discardSettled(): Promise<void> {
  * whether a workspace/window replacement would lose edits. The caller must await this BEFORE it
  * clears the main-process store or resets the tab set.
  */
-export async function confirmAndDiscardDirtyTabs(t: TFunction): Promise<boolean> {
+export async function confirmAndDiscardDirtyTabs(
+  t: TFunction,
+  beforeDiscard?: () => boolean,
+): Promise<boolean> {
   pendingDiscards++
   try {
     const ui = useUIStore.getState()
@@ -44,6 +47,9 @@ export async function confirmAndDiscardDirtyTabs(t: TFunction): Promise<boolean>
     // legacy case where the dirty flag is set but no tab is open.
     if (!(await showCloseAllTabsDialog(dirty.map((tab) => tab.title).filter(Boolean), t)))
       return false
+    // F14: a capability lock can flip while the native prompt is up. Aborting here keeps every
+    // draft intact; discarding first and refusing to close afterwards would be silent data loss.
+    if (beforeDiscard && !beforeDiscard()) return false
     const current = useUIStore.getState()
     for (const tab of dirty) current.closeTabDocument(tab.documentId, tab.isNewUnsaved)
     clearOrphanBuffers()
@@ -57,6 +63,12 @@ export async function confirmAndDiscardDirtyTabs(t: TFunction): Promise<boolean>
       for (const resolve of resolvers) resolve()
     }
   }
+}
+
+/** Test-only reset so a suite starting mid-transaction cannot block `discardSettled()` forever. */
+export function __resetDiscardForTests(): void {
+  pendingDiscards = 0
+  pendingResolvers = []
 }
 
 /**

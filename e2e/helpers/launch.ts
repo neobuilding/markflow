@@ -84,18 +84,24 @@ export interface ConfirmCall {
  *   - returns a canned `response` (default 1 = Discard) so the window closes gracefully.
  *
  * The production `dialog:confirm` handler is left UNTOUCHED and still runs, so the real
- * dirty-close flow (tryCloseWorkspace → app:quit-pending → discard → closeWorkspace +
- * allowQuit) is fully exercised; only the native button render is skipped, which
+ * dirty-close flow (closeWorkspaceSession → app:quit-pending → discard → closeWorkspace +
+ * allowQuit after root teardown) is fully exercised; only the native button render is skipped, which
  * Playwright cannot reach anyway.
  */
 export async function installConfirmSpy(
   handle: AppHandle,
-  opts: { defaultResponse?: 0 | 1 | 2 | 3; responses?: Array<0 | 1 | 2 | 3> } = {},
+  opts: {
+    defaultResponse?: 0 | 1 | 2 | 3
+    responses?: Array<0 | 1 | 2 | 3>
+    // Hold the first prompt open so a second close request can arrive while it is undecided.
+    deferFirst?: boolean
+  } = {},
 ): Promise<void> {
   const defaultResponse = opts.defaultResponse ?? 1
   const responses = opts.responses
+  const deferFirst = opts.deferFirst ?? false
   await handle.electronApp.evaluate(
-    (electron, { defaultResponse, responses }) => {
+    (electron, { defaultResponse, responses, deferFirst }) => {
       const dialog = (electron as any).dialog
       const g = globalThis as any
       g.__mf_confirm_calls = g.__mf_confirm_calls ?? []
@@ -106,7 +112,7 @@ export async function installConfirmSpy(
       dialog.showMessageBox = async (o: any) => {
         const index = g.__mf_confirm_calls.length
         const response = responses?.[index] ?? defaultResponse
-        g.__mf_confirm_calls.push({
+        const call = {
           message: o?.message,
           detail: o?.detail,
           buttons: o?.buttons,
@@ -114,12 +120,35 @@ export async function installConfirmSpy(
           cancelId: o?.cancelId,
           type: o?.type,
           response,
-        })
+        }
+        g.__mf_confirm_calls.push(call)
+        if (deferFirst && index === 0) {
+          return await new Promise((resolve) => {
+            g.__mf_confirm_gate = (chosen: 0 | 1 | 2 | 3) => {
+              call.response = chosen
+              resolve({ response: chosen, checkboxChecked: false })
+            }
+          })
+        }
         return { response, checkboxChecked: false }
       }
     },
-    { defaultResponse, responses },
+    { defaultResponse, responses, deferFirst },
   )
+}
+
+/** Release the first prompt held by `deferFirst` with the chosen dialog button index. */
+export async function releaseConfirm(
+  handle: AppHandle,
+  response: 0 | 1 | 2 | 3 = 0,
+): Promise<void> {
+  await handle.electronApp.evaluate((_electron, chosen) => {
+    const g = globalThis as any
+    const gate = g.__mf_confirm_gate
+    if (!gate) throw new Error('No deferred confirm to release')
+    delete g.__mf_confirm_gate
+    gate(chosen)
+  }, response)
 }
 
 /** Read the native confirm invocations recorded by installConfirmSpy. */
@@ -315,10 +344,10 @@ async function closeAppInternal(handle: AppHandle): Promise<void> {
   // e2e/app/quit-unsaved-regression.e2e.spec.ts uses (there answering `false` to keep
   // editing); here we answer `1` (Discard).
   //
-  // Crucially this does NOT bypass the dirty scenario: tryCloseWorkspace() still takes
+  // Crucially this does NOT bypass the dirty scenario: closeWorkspaceSession() still takes
   // its dirty branch, sends app:quit-pending (disarming the 5s safety net), and after the
-  // (auto-answered) discard calls closeWorkspace() + allowQuit() so the app exits gracefully
-  // and `will-quit` tears down the folder watcher. Only the native button render is skipped,
+  // (auto-answered) discard calls closeWorkspace() + allowQuit() once the root teardown settles,
+  // so the app exits gracefully and `will-quit` tears down the folder watcher. Only the native button render is skipped,
   // which Playwright cannot reach anyway. The 15s timeout + force-kill below remain the
   // ultimate fallback for a genuinely unresponsive app.
   try {

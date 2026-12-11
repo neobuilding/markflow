@@ -241,8 +241,8 @@ test.describe('tab drag detach', () => {
   // the source workspace folder bar, and the workspace tree — not internal store state.
   for (const scenario of [
     { name: 'root file, active, pinned', sub: false, active: true, pinned: true },
-    { name: 'root file, non-active, preview', sub: false, active: false, pinned: false },
-    { name: 'subfolder file, active, preview', sub: true, active: true, pinned: false },
+    { name: 'root file, non-active, unpinned', sub: false, active: false, pinned: false },
+    { name: 'subfolder file, active, unpinned', sub: true, active: true, pinned: false },
     { name: 'subfolder file, non-active, pinned', sub: true, active: false, pinned: true },
   ]) {
     test(`detach matrix: ${scenario.name}`, async () => {
@@ -259,8 +259,8 @@ test.describe('tab drag detach', () => {
           const b = docs.find((doc: any) => doc.filePath.endsWith('b.md'))
           if (!a || !b) throw new Error('detach matrix fixtures are missing')
           w.__tabs.getState().reset()
-          const aTab = w.__tabs.getState().openTab(a.id, { title: a.title, preview: true })
-          const bTab = w.__tabs.getState().openTab(b.id, { title: b.title, preview: false })
+          const aTab = w.__tabs.getState().openTab(a.id, { title: a.title, unpinned: true })
+          const bTab = w.__tabs.getState().openTab(b.id, { title: b.title, unpinned: false })
           const targetTab = sub ? bTab : aTab
           if (pinned) w.__tabs.getState().pinTab(targetTab)
           w.__tabs.getState().activateTab(active ? targetTab : sub ? aTab : bTab)

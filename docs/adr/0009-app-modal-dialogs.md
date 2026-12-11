@@ -17,9 +17,11 @@ Replace every unsaved-change `window.confirm` with a `dialog:confirm` IPC backed
 `dialog.showMessageBox` (an **app-modal** dialog). `showMessageBox` returns focus to the main window on
 close, so no WIN-BLUR residual remains.
 
-- `tryCloseWorkspace()` keeps its **synchronous `boolean`** contract: on a dirty doc it fire-and-forgets
-  `dialog.confirm` and only closes inside the confirm callback; the function itself still returns `false`
-  synchronously.
+- **Amended 2026-12-12 (F15):** the workspace/window close path now lives in
+  `lib/workspaceSession.ts::closeWorkspaceSession`. The old `tryCloseWorkspace()` synchronous
+  `boolean` contract was removed: the unified core is async, merges repeated close requests into
+  one aggregate prompt, defers main's 5s watchdog on every refusal, and calls `allowQuit()` only
+  after root teardown settles. `dialog.confirm` remains app-modal as decided here.
 - The BrowserWindow is created with `sandbox: false` so focus reliably returns on macOS too. MarkFlow is a
   local-first desktop app that loads no remote web content, so disabling the sandbox is an acceptable,
   documented risk.

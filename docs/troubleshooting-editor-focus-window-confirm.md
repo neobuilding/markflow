@@ -197,14 +197,14 @@ and `src/renderer/src/vite-env.d.ts` declares `Api.dialog.confirm` as
 
 ### 3.2 Call sites (all six `window.confirm` replaced)
 
-| File                                                | Location                   | Behaviour                                                                                                                                                                                           |
-| --------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/renderer/src/components/sidebar/Sidebar.tsx`   | `handleSelectDoc`          | `async`; `await window.api.dialog.confirm(...)` before switching                                                                                                                                    |
-| `src/renderer/src/components/sidebar/Sidebar.tsx`   | close-workspace button     | `async`; same confirm                                                                                                                                                                               |
-| `src/renderer/src/App.tsx`                          | `tryCloseWorkspace`        | **kept synchronous** (returns `boolean` for the `before-quit` flow); on dirty it returns `false` and fire-and-forgets the confirm, then `closeWorkspace()` + `window.api.app.allowQuit()` on accept |
-| `src/renderer/src/App.tsx`                          | `close-file` menu callback | `async` + `await`                                                                                                                                                                                   |
-| `src/renderer/src/App.tsx`                          | `handleDrop`               | `async` + `await`                                                                                                                                                                                   |
-| `src/renderer/src/components/editor/EditorPane.tsx` | `handleClose`              | `async` + `await`                                                                                                                                                                                   |
+| File                                                | Location                   | Behaviour                                                                                                                                                                       |
+| --------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/renderer/src/components/sidebar/Sidebar.tsx`   | `handleSelectDoc`          | `async`; `await window.api.dialog.confirm(...)` before switching                                                                                                                |
+| `src/renderer/src/components/sidebar/Sidebar.tsx`   | close-workspace button     | `async`; same confirm                                                                                                                                                           |
+| `src/renderer/src/lib/workspaceSession.ts`          | `closeWorkspaceSession`    | async shared close core: one aggregate prompt, repeated requests merged, `notifyQuitPending()` on deferral/refusal, `closeWorkspace()` + `allowQuit()` only after root teardown |
+| `src/renderer/src/App.tsx`                          | `close-file` menu callback | `async` + `await`                                                                                                                                                               |
+| `src/renderer/src/App.tsx`                          | `handleDrop`               | `async` + `await`                                                                                                                                                               |
+| `src/renderer/src/components/editor/EditorPane.tsx` | `handleClose`              | `async` + `await`                                                                                                                                                               |
 
 > Of these six, only `Sidebar.handleSelectDoc`'s **dirty-path** confirm is the
 > **actual root-cause call site** (the 12th-round conclusion: its `window.confirm`
@@ -510,9 +510,9 @@ found. Recorded explicitly so a future session does not walk back into a dead en
 - **The six `window.confirm` call sites share one root cause.** Only
   `Sidebar.handleSelectDoc`'s dirty-path confirm is on the _reproduction_ path
   (the actual trigger). The other five (`Sidebar` close-workspace button,
-  `App.tryCloseWorkspace`, `App` close-file menu, `App.handleDrop`,
-  `EditorPane.handleClose`) are _same-root risk points_ — each contains a native
-  `window.confirm` that would fire the identical `WIN-BLUR`. Fix B replaced all
+  the workspace close path now in `lib/workspaceSession.ts`, `App` close-file menu,
+  `App.handleDrop`, `EditorPane.handleClose`) are _same-root risk points_ — each previously
+  contained a native `window.confirm` that would fire the identical `WIN-BLUR`. Fix B replaced all
   six so the whole defect class is eliminated, not just the repro site.
 
 ---
