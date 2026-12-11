@@ -4,20 +4,20 @@ import { useUIStore } from '../store/ui'
 import { disposeHistory, seedHistory } from '../store/tabHistory'
 import { DOCS_KEY, queryClient } from '../lib/queryClient'
 
-// ADR-0040 §5.5.2: seed a destination tab from a complete handoff. The destination
+// ADR-0040 §3 decision 5: seed a destination tab from a complete handoff. The destination
 // re-imports the file to get its own document id, but keeps the stable tab id and
 // the whole history/draft so a cross-window move is a move, not a copy.
 
 export async function acceptTabHandoff(handoff: TabHandoff): Promise<void> {
   // A detached window's main-process context already has the root (set by createWindow), but the
   // renderer store starts empty and only learns a root from an explicit folder-open. Mirror it
-  // here so the destination shows the workspace, not just the tab (ADR-0040 §5.5.2).
+  // here so the destination shows the workspace, not just the tab (ADR-0040 §3 decision 5).
   const root = await window.api?.documents?.getWorkspaceRoot?.()
   if (root) {
     useUIStore.getState().setWorkspaceRoot(root)
     // createWindow() set the root but imported no files. Hydrate the sidebar from that root
     // WITHOUT going through useOpenPaths, which would reset tabs/history and clear the draft
-    // this handoff is carrying (ADR-0040 §5.5.2).
+    // this handoff is carrying (ADR-0040 §3 decision 5).
     const { markdownFiles } = await window.api.files.resolvePaths([root])
     if (markdownFiles.length > 0) await window.api.documents.importMany(markdownFiles)
   }
@@ -53,7 +53,7 @@ export async function acceptTabHandoff(handoff: TabHandoff): Promise<void> {
   }
   // Mirroring the root switches the sidebar's query key, so a fetch for that key can start
   // BEFORE this import lands and cache an empty tree. Refresh once the document is in the
-  // store; otherwise the window shows the folder bar but no files (ADR-0040 §5.5.2).
+  // store; otherwise the window shows the folder bar but no files (ADR-0040 §3 decision 5).
   await queryClient.invalidateQueries({ queryKey: DOCS_KEY })
   useUIStore.getState().bumpDocumentState()
 }
@@ -77,6 +77,6 @@ export function removeTransferredTab(tabId: string): void {
   const tab = store.tabs.find((item) => item.id === tabId)
   if (tab) useUIStore.getState().closeTabDocument(tab.documentId, tab.isNewUnsaved)
   store.closeTab(tabId)
-  // ADR-0040 §5.5.2: the destination has ACKed, so the source copy's history is safe to release.
+  // ADR-0040 §3 decision 5: the destination has ACKed, so the source copy's history is safe to release.
   disposeHistory(tabId)
 }

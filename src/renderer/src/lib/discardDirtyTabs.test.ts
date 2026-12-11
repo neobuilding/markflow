@@ -110,4 +110,99 @@ describe('confirmAndDiscardDirtyTabs (ADR-0040)', () => {
     // scheduled there waits for cleanup rather than stacking a second prompt on dirty tabs.
     expect(seenAtLockRelease).toContain(true)
   })
+
+  it('releases waiters on cancel so a deferred close retry cannot hang', async () => {
+    // App.tsx defers a second close request through discardSettled(). That waiter must be
+    // released on Cancel too — otherwise the retry hangs forever while the draft is kept.
+    let finishConfirm!: (ok: boolean) => void
+    confirm.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (finishConfirm = resolve)),
+    )
+    seedTab('tab-a', 'doc-a', 'a.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# kept', 'a.md')
+
+    const pending = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(useUIStore.getState().dialogOpen).toBe(true))
+
+    let settled = false
+    void discardSettled().then(() => (settled = true))
+    expect(settled).toBe(false)
+
+    finishConfirm(false)
+    expect(await pending).toBe(false)
+    await vi.waitFor(() => expect(settled).toBe(true))
+
+    expect(isDiscardPending()).toBe(false)
+    expect(useUIStore.getState().unsavedBuffers['doc-a']?.content).toBe('# kept')
+  })
+
+  it('resolves discardSettled immediately when no discard is in flight', async () => {
+    expect(isDiscardPending()).toBe(false)
+
+    await expect(discardSettled()).resolves.toBeUndefined()
+  })
+
+  it('keeps waiters pending until the last overlapping discard finishes cleanup', async () => {
+    // pendingDiscards is a counter for nested/concurrent transactions. The first transaction's
+    // finally must NOT flush waiters while the second is still between prompt and cleanup.
+    let finishFirst!: (ok: boolean) => void
+    let finishSecond!: (ok: boolean) => void
+    confirm
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishFirst = resolve)))
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishSecond = resolve)))
+    seedTab('tab-a', 'doc-a', 'a.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# A', 'a.md')
+
+    const first = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    const second = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+    expect(isDiscardPending()).toBe(true)
+
+    let settled = false
+    void discardSettled().then(() => (settled = true))
+
+    finishFirst(true)
+    expect(await first).toBe(true)
+    expect(isDiscardPending()).toBe(true)
+    expect(settled).toBe(false)
+
+    finishSecond(true)
+    expect(await second).toBe(true)
+    expect(isDiscardPending()).toBe(false)
+    await vi.waitFor(() => expect(settled).toBe(true))
+  })
+
+  it('flushes every waiter only when the last overlapping discard settles', async () => {
+    // A counter that flushed just the first resolver would strand the second caller's retry.
+    let finishFirst!: (ok: boolean) => void
+    let finishSecond!: (ok: boolean) => void
+    confirm
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishFirst = resolve)))
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishSecond = resolve)))
+    seedTab('tab-a', 'doc-a', 'a.md')
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# A', 'a.md')
+
+    const first = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    const second = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2))
+
+    const firstWaiter = vi.fn()
+    const secondWaiter = vi.fn()
+    void discardSettled().then(firstWaiter)
+    void discardSettled().then(secondWaiter)
+
+    finishFirst(true)
+    expect(await first).toBe(true)
+    expect(firstWaiter).not.toHaveBeenCalled()
+    expect(secondWaiter).not.toHaveBeenCalled()
+
+    finishSecond(true)
+    expect(await second).toBe(true)
+    await vi.waitFor(() => {
+      expect(firstWaiter).toHaveBeenCalledTimes(1)
+      expect(secondWaiter).toHaveBeenCalledTimes(1)
+    })
+  })
 })

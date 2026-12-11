@@ -203,6 +203,23 @@ describe('useLocalDocument — keystroke-frame commit (Q14)', () => {
     expect(result.current.getAuthoritativeContent()).toBe('# B\n')
     unmount()
   })
+
+  it('restores the incoming document draft instead of the bytes on disk', () => {
+    // ADR-0040 §3 decision 2: switching to a tab restores THAT tab's draft before the disk is
+    // read. The incoming id already carries a buffered draft, so reading the file here is
+    // exactly what would silently drop the edit.
+    act(() => {
+      useUIStore.getState().reportUnsavedBuffer('doc-2', '# Draft B', 'renamed.md')
+    })
+    const { result, setDoc, unmount } = renderLocalDocument(baseDoc)
+    act(() => setDoc({ ...baseDoc, id: 'doc-2', content: '# B\n' }))
+
+    expect(result.current.localContent).toBe('# Draft B')
+    expect(result.current.localTitle).toBe('renamed.md')
+    expect(result.current.getAuthoritativeContent()).toBe('# Draft B')
+    expect(useUIStore.getState().dirty).toBe(true)
+    unmount()
+  })
 })
 
 // The draft title is kept in DISPLAY form: the file name WITH its extension.

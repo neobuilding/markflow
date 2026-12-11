@@ -66,7 +66,7 @@ export default function App(): React.ReactElement {
   const tryCloseWorkspace = useCallback(
     (quit: boolean): boolean => {
       const st = useUIStore.getState()
-      // ADR-0040 §5.6: the capability lock (now including `saving`) and a stacked
+      // ADR-0040 §3 decision 6: the capability lock (now including `saving`) and a stacked
       // native dialog both refuse the close. Disarm main's 5s safety net on EVERY
       // refusal, otherwise the renderer would be force-closed with dirty tabs.
       if (selectFileLocked(st)) {
@@ -75,14 +75,15 @@ export default function App(): React.ReactElement {
       }
       if (st.dialogOpen) {
         // Do not stack a second native dialog. Disarm main's safety net, then retry once
-        // when the first dialog releases the lock (ADR-0040 §5.3).
+        // when the first dialog releases the lock (ADR-0040 §3 decision 6).
         if (quit) window.api.app.notifyQuitPending()
         const unsubscribe = useUIStore.subscribe((next) => {
           if (next.dialogOpen) return
           unsubscribe()
           // The dialog lock is released before the discard transaction finishes cleaning tabs.
-          // Waiting here prevents a synchronous retry from stacking a second prompt on tabs
-          // that are still dirty (see discardDirtyTabs.discardSettled).
+          // Waiting on discardSettled() keeps this retry out of that half-cleaned window.
+          // A Cancel also settles the transaction, so the retry can then legitimately ask again
+          // — this is a SECOND close request, not a stacked duplicate of the first prompt.
           void discardSettled().then(() => tryCloseRef.current(quit))
         })
         return false

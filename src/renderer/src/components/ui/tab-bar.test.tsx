@@ -156,8 +156,26 @@ describe('TabBar (ADR-0040)', () => {
     expect(screen.getByRole('tab').getAttribute('aria-label')).toContain('editor.externalBadge')
   })
 
-  it('does not detach after a same-window drop even when the drop IPC is slow', async () => {
+  it('composes external and preview ARIA label with external state before the preview qualifier', () => {
+    useTabsStore.getState().openTab('doc-ext', {
+      title: 'outside.md',
+      tabId: 'ext',
+      external: true,
+      preview: true,
+    })
+    mount()
+    // Both glyphs are aria-hidden, so the root label is their only screen-reader announcement.
+    expect(screen.getByRole('tab').getAttribute('aria-label')).toBe(
+      'outside.md editor.externalBadge tab.previewAria',
+    )
+  })
+
+  it('reorders to the dropped index without detaching even when the drop IPC is slow', async () => {
+    // Three tabs make the target index observable: dropping c on b must yield a,c,b, not
+    // a,b,c (no move / move-to-end) or c,a,b (always first).
     useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
+    useTabsStore.getState().openTab('doc-c', { title: 'C.md', tabId: 'c', activate: false })
     mount()
     let resolveDrop!: (result: 'same-window') => void
     tabsApi.drop.mockImplementationOnce(
@@ -166,20 +184,28 @@ describe('TabBar (ADR-0040)', () => {
     const dataTransfer = {
       setData: vi.fn(),
       getData: vi.fn((type: string) =>
-        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'a' }) : '',
+        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'c' }) : '',
       ),
       types: ['application/x-markflow-tab'],
       effectAllowed: 'none',
     }
-    const tab = screen.getByRole('tab')
-    fireEvent.dragStart(tab, { dataTransfer })
-    fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer })
-    fireEvent.dragEnd(tab, { dataTransfer })
+    const tabs = screen.getAllByRole('tab')
+    fireEvent.dragStart(tabs[2], { dataTransfer })
+    fireEvent.drop(tabs[1], { dataTransfer })
+    fireEvent.dragEnd(tabs[2], { dataTransfer })
     // The 50ms detach guard must have elapsed BEFORE the drop IPC resolves.
     await new Promise((resolve) => setTimeout(resolve, 80))
     expect(tabsApi.detach).not.toHaveBeenCalled()
     resolveDrop('same-window')
     await vi.waitFor(() => expect(tabsApi.cancelDrag).toHaveBeenCalledWith('tok'))
+    // Releasing the token alone is not enough: same-window drop must actually reorder the strip.
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a', 'c', 'b'])
+    // Assert the user-visible order too: the rendered strip must match the store.
+    expect(
+      screen
+        .getAllByRole('tab')
+        .map((tab) => tab.querySelector('span[title]')?.getAttribute('title')),
+    ).toEqual(['A.md', 'C.md', 'B.md'])
     expect(tabsApi.detach).not.toHaveBeenCalled()
   })
 

@@ -613,6 +613,23 @@ describe('EditorPane missing-document state context menu', () => {
     expect(await screen.findByTestId('editor-empty-state')).toBeVisible()
     expect(screen.getByTestId('tab-bar')).toBeVisible()
   })
+
+  it('keeps the tab strip visible when close-others removes the active tab', async () => {
+    // Drive the real close-others path instead of setting the null mirror directly: the
+    // surviving tab must stay reachable even though no tab is active afterwards.
+    const kept = useTabsStore.getState().openTab('kept', { title: 'kept.md', activate: false })
+    useTabsStore.getState().openTab('a', { title: 'a.md' })
+    mount()
+
+    fireEvent.contextMenu(screen.getAllByRole('tab')[0])
+    fireEvent.click(await screen.findByTestId('tab-menu-close-others'))
+    await waitFor(() => expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual([kept]))
+
+    expect(useUIStore.getState().activeDocumentId).toBeNull()
+    expect(await screen.findByTestId('editor-empty-state')).toBeVisible()
+    expect(screen.getByTestId('tab-bar')).toBeVisible()
+    expect(screen.getAllByRole('tab')[0].getAttribute('aria-selected')).toBe('false')
+  })
 })
 
 describe('EditorPane split-divider context menu', () => {

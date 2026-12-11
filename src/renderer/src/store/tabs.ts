@@ -162,10 +162,11 @@ export const useTabsStore = create<TabsState>((set, get) => {
       const { tabs, activeTabId, editorPositions, editorScrollPositions } = get()
       const tab = tabs.find((item) => item.id === tabId)
       if (!tab) return
-      // Re-activating the ALREADY active tab changes nothing: restoring the remembered position
-      // here would drag the caret back to where the user was when they LAST left the tab, which
+      // Re-activating the ALREADY active tab must not restore a remembered position: doing so
+      // would drag the caret back to where the user was when they LAST left the tab, which
       // reads as a random jump after they kept editing. It also keeps an explicit jump that is
-      // still pending for this document (a search hit in the open file).
+      // still pending for this document (a search hit in the open file). Everything else still
+      // re-mirrors, so a stale title/editable/dirty flag is refreshed.
       if (activeTabId === tabId) {
         mirrorActiveTab(tab)
         return

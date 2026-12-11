@@ -669,7 +669,7 @@ describe('switchWorkspace', () => {
     )
     expect(useTabsStore.getState().tabs).toHaveLength(0)
     expect(paths()).toEqual(['D:/other/picked.md'])
-    // ADR-0040 §3.2: no active document ⇒ no tab; the entry is recorded without a tabId.
+    // ADR-0040 §3 decision 3 (ADR-0042): no active document ⇒ no tab; the entry is recorded without a tabId.
     expect(history()[0].tabId).toBeUndefined()
   })
 

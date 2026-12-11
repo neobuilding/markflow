@@ -13,6 +13,9 @@ import { render, waitFor } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import App from './App'
 import { useUIStore } from './store/ui'
+import { useTabsStore } from './store/tabs'
+import { confirmAndDiscardDirtyTabs } from './lib/discardDirtyTabs'
+import { t } from './i18n'
 import { queryClient, DOCS_KEY } from './lib/queryClient'
 
 // Each callback registered via window.api.onFolderChanged. Tests fire events
@@ -50,6 +53,19 @@ const menuApi = {
 // serve a memory-only draft for exactly one read.
 const listSpy = vi.fn(async (): Promise<unknown[]> => [])
 
+// Quit handshakes and the native dirty dialog are shared with the deferred-close retry test
+// below. Exposing them at module scope lets that test drive the real App subscription.
+const appApi = {
+  notifyQuitPending: vi.fn(),
+  allowQuit: vi.fn(),
+  setLanguage: vi.fn(),
+}
+let finishFirstConfirm: (ok: boolean) => void = () => {}
+const dialogConfirm = vi.fn(
+  async () => new Promise<boolean>((resolve) => (finishFirstConfirm = resolve)),
+)
+let quitCbs: Array<() => void> = []
+
 // App.tsx imports the `queryClient` singleton from ./lib/queryClient and calls
 // `queryClient.invalidateQueries` directly (NOT via useQueryClient). So the spy
 // must be attached to that same singleton, and the provider below must wrap it
@@ -72,11 +88,23 @@ function mountApp() {
     onFileChanged: noop,
     onOpenPaths: noop,
     onMenuEvent: noop,
-    onAppRequestQuit: noop,
+    onAppRequestQuit: (cb: () => void) => {
+      quitCbs.push(cb)
+      return () => {
+        quitCbs = quitCbs.filter((item) => item !== cb)
+      }
+    },
+    app: appApi,
     documents: {
       list: listSpy,
       get: vi.fn().mockResolvedValue(null),
       create: createSpy,
+    },
+    dialog: {
+      confirm: dialogConfirm,
+      saveFile: vi.fn(),
+      openFiles: vi.fn(),
+      openFolderPath: vi.fn(),
     },
     menu: menuApi,
   }
@@ -446,5 +474,39 @@ describe('App — window-level shortcut guards (modal owns the keyboard)', () =>
       expect(useUIStore.getState().searchOpen).toBe(true)
       document.removeEventListener('markdown:insert', onInsert)
     })
+  })
+})
+
+describe('App — deferred close retry (dialogOpen subscription)', () => {
+  beforeEach(() => {
+    quitCbs = []
+    dialogConfirm.mockClear()
+    appApi.notifyQuitPending.mockClear()
+    appApi.allowQuit.mockClear()
+    useTabsStore.getState().reset()
+    useUIStore.setState({ unsavedBuffers: {}, dirty: false, dialogOpen: false })
+  })
+
+  it('waits for the in-flight discard to settle, then treats Cancel as a second close request', async () => {
+    // A window-close request arrives while the first dirty dialog is still pending. App must
+    // defer its retry through discardSettled(); after Cancel settles the transaction the retry
+    // legitimately asks again — a distinct request, not a stacked duplicate of the first dialog.
+    useTabsStore.getState().openTab('doc-a', { tabId: 'a', title: 'a.md' })
+    useUIStore.getState().reportUnsavedBuffer('doc-a', '# kept', 'a.md')
+
+    const firstDialog = confirmAndDiscardDirtyTabs(t)
+    await vi.waitFor(() => expect(useUIStore.getState().dialogOpen).toBe(true))
+    mountApp()
+    expect(quitCbs).toHaveLength(1)
+
+    quitCbs[0]()
+    expect(appApi.notifyQuitPending).toHaveBeenCalled()
+    expect(dialogConfirm).toHaveBeenCalledTimes(1)
+
+    finishFirstConfirm(false)
+    expect(await firstDialog).toBe(false)
+    await vi.waitFor(() => expect(dialogConfirm).toHaveBeenCalledTimes(2))
+    expect(appApi.allowQuit).not.toHaveBeenCalled()
+    expect(useUIStore.getState().unsavedBuffers['doc-a']?.content).toBe('# kept')
   })
 })

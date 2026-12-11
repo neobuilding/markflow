@@ -16,9 +16,9 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   hidden default location.
 - **Memory-only document** — a draft created via `documents:create` with `memoryOnly: true`: no file is
   written and no watcher is attached; the store holds a row with `file_path = ''` and the UI marks it
-  `isNewUnsaved`. Switching files closes it through the unsaved-changes guard and deletes its store
-  row (ADR-0038 §3.5), so at most one draft can exist. Drafts are never persisted across app restarts
-  or workspace switches.
+  `isNewUnsaved`. At most one memory-only draft exists at a time (main-store invariant); switching
+  tabs keeps its draft (ADR-0040 §3 decision 2). It is deleted when its tab or workspace is closed
+  (ADR-0038 §3.5 as amended by ADR-0040), never persisted across app restarts or workspace switches.
 - **.mdx handling** — `.mdx` files open, list, and preview like regular Markdown (extension shown in the
   sidebar). JSX / embedded components are **not** parsed (true MDX compilation is a deferred RFC); `.mdx` is
   currently treated as plain Markdown.
@@ -340,16 +340,15 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   sidebar closed and with no document open. It is the only visible entry for file-name
   search and deliberately sits in the global toolbar, not as a resident sidebar input. _See also_:
   **Quick Open**, **Search view**, **Global toolbar**.
-- **Unsaved-changes guard (未保存守卫)** — the single store-level door every document switch must
-  pass through (`selectDocument` / `openDocumentAt`): while the current document has unsaved edits,
-  a confirmation names the document being left and offers discard / keep; "keep" cancels the switch
-  (and writes no pending match) and returns focus to the editor. Side effects such as creating a
-  document happen **after** the prompt. It exists because MarkFlow keeps one active document whose
-  unsaved buffer lives only in the editor, so a switch would otherwise destroy it — VS Code needs no
-  such prompt because it keeps a dirty working copy per editor (ADR-0023 decision 9). The guard
-  governs **switching** and, since ADR-0029 §5, leaving edit mode for read-only while dirty (a
-  confirmed discard also reloads the file from disk); unsaved text still participates in search
-  (see **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
+- **Unsaved-changes guard (未保存守卫)** — the store-level door for **closing** dirty tabs,
+  workspaces and windows (ADR-0040 §3 decision 2; ADR-0023 decision 9 as amended). Switching tabs
+  no longer prompts: each tab keeps its own body/title draft, and one aggregate confirmation lists
+  every dirty tab title with Cancel vetoing the whole close. Side effects such as deleting drafts
+  happen **after** confirmation. The guard exists because a close would otherwise destroy the
+  unsaved buffer held in the renderer registry; VS Code needs no such prompt because it keeps a
+  dirty working copy per editor. Since ADR-0029 §5, leaving edit mode for read-only while dirty also
+  confirms a discard and reloads the file from disk; unsaved text still participates in search (see
+  **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
   _See also_: **Search view**, **Global toolbar**.
 - **Search entry points (搜索入口)** — every entry must **name its own range** in its visible label or
   tooltip, because no two of them search the same thing:

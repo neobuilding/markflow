@@ -12,7 +12,7 @@ export interface TabProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'on
   active?: boolean
   dirty?: boolean
   external?: boolean
-  /** ADR-0040: screen-reader text for the external-file glyph; overrides the bare "↗". */
+  /** ADR-0040: localized announcement of the external-file glyph. The visible glyph is aria-hidden; when this is omitted, no external state is announced. TabBar supplies the localized value. */
   externalAriaLabel?: string
   closable?: boolean
   closeLabel?: string
@@ -58,6 +58,10 @@ export const Tab = React.forwardRef<HTMLDivElement, TabProps>(
       data-active={active || undefined}
       data-dirty={dirty || undefined}
       data-preview={preview || undefined}
+      // ADR-0040/0041: keep the document title first so the accessible name always identifies
+      // the document, then external state, then the transient preview qualifier. Both glyphs
+      // are aria-hidden, so this is their only announcement. Unset when neither state applies
+      // preserves the native accessible name derived from the label text.
       aria-label={
         preview || external
           ? [

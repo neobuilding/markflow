@@ -3,7 +3,7 @@ import { useTabsStore } from '../store/tabs'
 import { useUIStore } from '../store/ui'
 import { getHistory } from '../store/tabHistory'
 
-// ADR-0040 §6.2: build the complete in-memory state of a tab for cross-window transfer.
+// ADR-0040 §3 decision 5: build the complete in-memory state of a tab for cross-window transfer.
 // Every field is required; a partial handoff would silently lose the draft title or history.
 
 export async function buildTabHandoff(tabId: string): Promise<TabHandoff | null> {

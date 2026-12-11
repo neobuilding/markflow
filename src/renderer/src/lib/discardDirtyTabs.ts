@@ -60,9 +60,12 @@ export async function confirmAndDiscardDirtyTabs(t: TFunction): Promise<boolean>
 }
 
 /**
- * Buffers whose document id no longer belongs to a tab are orphans after a tab-set reset. They
- * cannot be searched (main matches by ids in the current store), but leaving them would inflate
- * `documentStateRevision` and make later dirty checks misleading.
+ * Called BEFORE the caller resets the tab set: by this point every dirty tab has been closed and
+ * cleaned, so any remaining renderer buffer belongs to an id that is about to become orphaned.
+ * Clear the whole registry rather than filtering by live tab ids — the callers have already
+ * decided to discard every draft in the window. Keeping these entries would inflate
+ * `documentStateRevision` and make later `isTabDirty` checks misleading, even though main can no
+ * longer search those ids.
  */
 function clearOrphanBuffers(): void {
   const ui = useUIStore.getState()

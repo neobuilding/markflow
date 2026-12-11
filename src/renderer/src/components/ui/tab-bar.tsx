@@ -84,7 +84,7 @@ export function TabBar(): React.ReactElement {
       const store = useTabsStore.getState()
       const current = store.tabs.find((item) => item.id === tab.id)
       if (!current) return
-      // A clean tab closes immediately; only a dirty one gets the discard prompt (ADR-0040 §5.3).
+      // A clean tab closes immediately; only a dirty one gets the discard prompt (ADR-0040 §3 decision 6).
       if (useUIStore.getState().isTabDirty(current.documentId)) {
         if (!(await showCloseTabDialog(current.title, t))) return
       }
@@ -207,7 +207,8 @@ export function TabBar(): React.ReactElement {
     } catch {
       // A failed drop must release the token: otherwise it lingers until the 5s TTL and the
       // dragend detach guard is silently disarmed by dropHandledRef. The drag is already over,
-      // so no detach fallback is attempted — just cancel and swallow (the IPC itself failed).
+      // so no detach fallback is attempted — a rejected drop must NOT spawn a new window the
+      // user did not ask for; the tab stays where it was and can be dragged again.
       void window.api.tabs.cancelDrag(payload.token).catch(() => {})
     }
   }

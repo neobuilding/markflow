@@ -32,6 +32,10 @@ authoritative `workspaceRoot`, content-only matching, and a safe replace service
   amended accordingly: literal-phrase matching remains the **default**; regex and whole word are
   **opt-in**. A further `regex-timeout` diagnostic code (blocking, `field: 'query'`) was added
   with the Worker timeout and is recorded in the contract below.
+- **Amended:** 2026-11-22 — decision 9's switch-time guard is superseded by ADR-0040 §3 decision 2:
+  switching tabs keeps each tab's draft and the discard guard moves to the tab/workspace close
+  path; "single active document" now means one active tab per window (ADR-0042 §3 keeps one global
+  navigation stack per window).
 - **Supersedes:** `docs/adr/0013-unified-search-ui.md` decision #9 ("resident sidebar search
   panel reuses the same `SearchPanel` as the `Ctrl/Cmd+K` palette — single source of truth")
   and ADR-0013 §3.8 ("default scope = active folder").
@@ -205,21 +209,18 @@ folderPath`, producing "title hit, no body hit" groups and inflating replace cou
    `searchDetailsOpen` / query / replace text live in `useUIStore`, preserved across File/Search
    view switches, reset on `closeWorkspace`, never persisted (project-wide rule, ADR-0010).
 
-9. **One guarded door for switching documents.** MarkFlow keeps a **single active document**
-   whose unsaved buffer lives only in the editor instance, so switching away destroys edits with
-   no backup — the main process's stored `content` _is_ the disk bytes. Every document switch
-   therefore goes through store-level `selectDocument(id)` / `openDocumentAt(id, start, end)`,
-   which prompt while `dirty` and resolve to `false` — no switch, no `pendingMatch` — when the
-   user keeps editing; `setActiveDocumentId` is demoted to a **raw** setter for internal resets
-   and already-confirmed flows. The guard covers tree clicks, sidebar search results, the
-   `Ctrl/Cmd+K` palette, jump-to-match, document creation and "switch to next after delete" —
-   today only the tree click is guarded, the other six paths silently discard edits. Side effects
-   come **after** the prompt, so creating a document asks first and a cancelled switch leaves no
-   orphan draft. VS Code needs no such prompt because it keeps a dirty working copy per editor
-   (`files.hotExit` defaults to `onExit`; `window.confirmBeforeClose` defaults to `never` on
-   desktop); preserving per-document unsaved state is out of scope here (single active document
-   plus manual save, ADR-0012) and recorded as follow-up. The confirmation **names the document
-   being left**, and focus returns to the editor when the user keeps editing.
+9. **One guarded door for closing documents (amended by ADR-0040 §3 decision 2).** As originally
+   decided, MarkFlow had a **single active document** whose unsaved buffer lived only in the editor
+   instance, so switching away destroyed edits with no backup — the main process's stored `content`
+   _is_ the disk bytes; every switch went through `selectDocument(id)` / `openDocumentAt(id, start,
+end)` with a prompt, and `setActiveDocumentId` was a raw setter for confirmed flows. ADR-0040
+   supersedes that switch-time rule: each tab now owns body and title drafts, switching tabs keeps
+   them, `setActiveDocumentId` is a pure mirror, and the aggregate discard guard applies only to
+   closing a tab / workspace / window. Side effects still come **after** the prompt, and the
+   confirmation names every dirty document being closed. VS Code needs no such prompt because it
+   keeps a dirty working copy per editor (`files.hotExit` defaults to `onExit`;
+   `window.confirmBeforeClose` defaults to `never` on desktop); with per-tab drafts implemented,
+   the follow-up recorded here is now landed by ADR-0040.
 
 ## Consequences
 

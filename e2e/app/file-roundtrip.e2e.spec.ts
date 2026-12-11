@@ -43,7 +43,7 @@ test.describe('file round-trip (open / edit / save / reopen)', () => {
   test('open, save, and export a real disk document', async () => {
     const { page } = handle
     await waitForAppReady(page)
-    // The global dialog lock (ADR-0040 §5.3) means every confirm in this long scenario must be
+    // The global dialog lock (ADR-0040 §3 decision 6) means every confirm in this long scenario must be
     // answerable; install the Discard spy once so no native dialog is left holding the lock.
     // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
     await installConfirmSpy(handle, { defaultResponse: 1 })

@@ -51,7 +51,7 @@ interface KeptTab {
  * capability lock, conditional unsaved guard, the store/watcher swap, keeping/closing EVERY tab,
  * and one history entry for the resulting navigation.
  *
- * ADR-0040 §5.4: when a tab's document is still inside `nextRoot` it is re-imported (the store is
+ * ADR-0040 §3 decision 4: when a tab's document is still inside `nextRoot` it is re-imported (the store is
  * cleared by the swap) and its unsaved buffer is migrated to the new id. Out-of-root tabs are
  * closed after ONE aggregate prompt if any of them is dirty. The legacy no-tab path keeps the
  * existing single-document contract for older callers/tests.
@@ -112,7 +112,7 @@ export async function switchWorkspace(
         if (doc) {
           // No tab existed before the switch; opening the imported doc recreates the
           // pre-ADR single-document state for legacy callers. Without an active document
-          // no tab is created (ADR-0040 §3.2) and the entry is recorded tab-less.
+          // no tab is created (ADR-0040 §3 decision 3; ADR-0042) and the entry is recorded tab-less.
           if (activeId)
             displayedTabId = useTabsStore.getState().openTab(doc.id, {
               title: doc.title,
@@ -154,9 +154,10 @@ export async function switchWorkspace(
     return true
   }
 
-  // Snapshot every tab's document and buffer BEFORE any await: each keystroke replaces
-  // `unsavedBuffers` wholesale, so a stale snapshot would silently drop late edits.
-  // Old buffer ids are recorded too: after re-import they become orphans and must be cleared.
+  // Snapshot pre-swap buffer ids before any await: ids created for freshly imported documents
+  // must not later be treated as orphans. Read buffer CONTENTS only after each documents.get
+  // resolves — reportUnsavedBuffer replaces the registry on every keystroke, so an early content
+  // snapshot would silently lose an edit made during the lookup.
   const oldBufferIds = Object.keys(useUIStore.getState().unsavedBuffers)
   const snapshots = await Promise.all(
     tabs.map(async (tab) => ({
@@ -277,6 +278,9 @@ export async function switchWorkspace(
         } else {
           displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, preview: true })
         }
+        // Activate the replay target BEFORE ensureActiveTab(): that helper is only a
+        // post-removal fallback and no-ops while any tab is active. Normal navigation must
+        // keep the existing active tab; ADR-0042 replay must activate the entry's recorded tab.
         if (options.record === false) useTabsStore.getState().activateTab(displayedTabId)
         ensureActiveTab()
         return { path: targetPath, title: doc.title }
