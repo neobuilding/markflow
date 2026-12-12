@@ -205,6 +205,10 @@ async function switchWorkspaceBody(
       ))
     )
       return false
+    // ADR-0040 §3.7: a capability lock (save / export / printing) that flipped while the prompt
+    // was up must keep every draft. Closing the dirty tabs now would discard those edits on top
+    // of a save that is still running, so the switch is refused instead.
+    if (selectFileLocked(useUIStore.getState())) return false
   }
 
   const activeTabId = useTabsStore.getState().activeTabId

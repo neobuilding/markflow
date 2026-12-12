@@ -6,6 +6,8 @@ import { useNavigationHistory } from '../store/navigationHistory'
 import { pushTabHistory } from '../store/tabHistory'
 import { confirmAndDiscardDirtyTabs, discardSettled } from './discardDirtyTabs'
 import { runWorkspaceOperation } from './workspaceTransaction'
+import { arePathsSame } from '../../../../shared/fileUtils'
+import { pathCaseSensitive } from './utils'
 
 type TFunction = typeof translate
 
@@ -76,13 +78,26 @@ export async function openWorkspaceCore(
   input: OpenWorkspaceInput,
 ): Promise<{ folder: string } | null> {
   await waitForDialogIdle()
-  if (!(await confirmAndDiscardDirtyTabs(input.t))) return null
+  // Deliberately NO entry capability-lock check here (unlike switch/close): Save As to a path
+  // outside the root re-roots the workspace through this function WHILE `saving` is still set, so
+  // an entry refusal would silently drop the re-root. Only a lock that flips after the prompt is
+  // treated as a veto (see `beforeDiscard` below).
+  // ADR-0040 §3.7: a capability lock (save / export / printing) that flips while the aggregate
+  // prompt is up must keep EVERY draft. The close core already re-checks the lock before it
+  // discards; opening replaces the whole workspace, so it needs the same guard — otherwise a
+  // save in flight would be answered with silently discarded edits.
+  if (!(await confirmAndDiscardDirtyTabs(input.t, () => !selectFileLocked(useUIStore.getState()))))
+    return null
 
   await applyWorkspaceRoot(input.root)
   let imported: Document[] = []
   try {
     imported = await input.importFiles(input.files)
   } catch {
+    // Treat an import failure as an empty import: the root has already been swapped, so
+    // propagating would abort resetTabsAndHistory() and leave old-root tabs under the new root.
+    // No ghost tab is created (explicitFiles resolve against `imported`, now empty) — the
+    // consistent half-state is a sidebar with no tabs, not a stale tab bound to the new root.
     imported = []
   }
   // The root has already been swapped. Never leave tabs/history from the old root behind,
@@ -108,11 +123,13 @@ export async function openWorkspaceCore(
 
 /**
  * Path comparison for the explicit-file lookup. The bridge and the import result spell the same
- * file with the same separators, but the comparison stays case-insensitive like the rest of the
- * renderer's path handling (shared/fileUtils) so a case difference cannot drop a named file.
+ * file with the same separators, but the comparison follows the platform's case rule
+ * (`shared/fileUtils` + `pathCaseSensitive`): off Linux `A.md` and `a.md` are the same file, on
+ * Linux they are two different files and must not be matched to each other.
  */
 function isSameFile(a: string, b: string): boolean {
-  return a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
+  const normalize = (value: string) => value.replace(/\\/g, '/')
+  return arePathsSame(normalize(a), normalize(b), pathCaseSensitive())
 }
 
 export interface CloseSessionOptions {
@@ -121,24 +138,52 @@ export interface CloseSessionOptions {
   onDeferred?: () => void
   /** Called exactly once after a real close: in the quit adapter this is `allowQuit`. */
   onClosed?: () => void
+  /**
+   * The close ends the WINDOW (the window-close adapter), not just the workspace. A successful
+   * quit-close latches {@link isWindowQuitting}: the window is about to be destroyed, so a
+   * handoff that arrives afterwards must not rebuild tabs/root in it (N9).
+   */
+  quitsWindow?: boolean
 }
 
 interface ActiveClose {
   promise: Promise<boolean>
   onClosed: Set<() => void>
   closed: boolean
+  quitsWindow: boolean
 }
 
 let activeClose: ActiveClose | null = null
+
+/**
+ * True once a quit-close has succeeded in this window. Sticky on purpose: the window is being
+ * destroyed, and a handoff that arrives in the meantime must be declined instead of reviving
+ * the workspace that was just torn down.
+ */
+let windowQuitting = false
 
 /** True while a close request is in flight (including one waiting on the workspace queue). */
 export function isCloseSessionPending(): boolean {
   return activeClose !== null
 }
 
+/**
+ * True after a successful quit-close: this window must not accept any further handoff.
+ *
+ * Scope is deliberately narrow. Only handoffs are gated, because they are initiated by ANOTHER
+ * window and would rebuild tabs/root in a window this one already closed. `openWorkspaceCore` and
+ * `switchWorkspace` are NOT gated: they are this window's own actions, and if main never destroys
+ * the window after `allowQuit` the user must still be able to work in it — a permanently dead
+ * window is a worse failure than a few milliseconds of rebuilt state before destruction.
+ */
+export function isWindowQuitting(): boolean {
+  return windowQuitting
+}
+
 /** Test-only reset so each suite starts with no in-flight close request. */
 export function __resetCloseSessionForTests(): void {
   activeClose = null
+  windowQuitting = false
 }
 
 function callSafely(callback?: () => void): void {
@@ -163,6 +208,14 @@ export async function closeWorkspaceSession(opts: CloseSessionOptions): Promise<
     // and no allowQuit. Otherwise a second X click could independently close a workspace that the
     // user just chose to keep.
     callSafely(opts.onDeferred)
+    // A joined quit request still means "this window goes away": the latch must survive the
+    // merge, otherwise a handoff arriving after the merged close could revive the workspace.
+    if (opts.quitsWindow) {
+      activeClose.quitsWindow = true
+      // The owner already ran its success branch, so the sticky latch would otherwise never be
+      // set here — yet `allowQuit` follows immediately below and the window is on its way out.
+      if (activeClose.closed) windowQuitting = true
+    }
     if (activeClose.closed) callSafely(opts.onClosed)
     else if (opts.onClosed) activeClose.onClosed.add(opts.onClosed)
     return activeClose.promise
@@ -172,6 +225,7 @@ export async function closeWorkspaceSession(opts: CloseSessionOptions): Promise<
     promise: Promise.resolve(false),
     onClosed: new Set(opts.onClosed ? [opts.onClosed] : []),
     closed: false,
+    quitsWindow: opts.quitsWindow ?? false,
   }
   activeClose = entry
   entry.promise = (async () => {
@@ -206,10 +260,16 @@ export async function closeWorkspaceSession(opts: CloseSessionOptions): Promise<
         // `allowQuit` must not run before main has actually dropped the root.
         await settleWorkspaceRootTeardown()
         entry.closed = true
+        // The window is on its way out: latch it so a late handoff cannot rebuild tabs/root.
+        if (entry.quitsWindow) windowQuitting = true
         for (const callback of entry.onClosed) callSafely(callback)
         return true
       })
     } catch {
+      // Any failure before the teardown completes means the workspace is still here: defer the
+      // quit so the main-process watchdog is disarmed and no onClosed/allowQuit is sent. The
+      // teardown itself swallows its own IPC error (store/ui.ts), so reaching here after a real
+      // close is not expected; if it did, keeping the window alive is the safe side of the bet.
       callSafely(opts.onDeferred)
       return false
     } finally {

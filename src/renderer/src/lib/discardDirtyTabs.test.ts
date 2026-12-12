@@ -75,8 +75,8 @@ describe('confirmAndDiscardDirtyTabs (ADR-0040)', () => {
 
   it('marks the discard transaction pending until every dirty tab is cleaned up', async () => {
     // The dialog lock is released BEFORE the per-tab cleanup finishes. A quit request arriving
-    // in that window must see the transaction as pending, or App.tsx retries and stacks a
-    // second native prompt while the tabs are still dirty.
+    // in that window must see the transaction as pending, or the close core's deferred retry
+    // stacks a second native prompt while the tabs are still dirty.
     let finishConfirm!: (ok: boolean) => void
     confirm.mockImplementationOnce(
       () => new Promise<boolean>((resolve) => (finishConfirm = resolve)),
@@ -85,8 +85,9 @@ describe('confirmAndDiscardDirtyTabs (ADR-0040)', () => {
     useTabsStore.getState().updateTab('tab-draft', { isNewUnsaved: true })
     useUIStore.getState().reportUnsavedBuffer('doc-draft', '# draft', 'Untitled')
 
-    // App.tsx subscribes to dialogOpen: when the lock releases its callback runs synchronously,
-    // BEFORE the helper's post-await cleanup. Observe that exact instant here.
+    // The close core (workspaceSession.ts:waitForDialogIdle) subscribes to dialogOpen and awaits
+    // discardSettled() before retrying, so the retry runs AFTER cleanup. Observe the lock-release
+    // instant itself here.
     const seenAtLockRelease: boolean[] = []
     const unsubscribe = useUIStore.subscribe((next) => {
       if (!next.dialogOpen) seenAtLockRelease.push(isDiscardPending())
@@ -106,13 +107,13 @@ describe('confirmAndDiscardDirtyTabs (ADR-0040)', () => {
     await vi.waitFor(() => expect(settled).toBe(true))
     unsubscribe()
 
-    // The lock-release callback must have seen the transaction still pending, so a retry
-    // scheduled there waits for cleanup rather than stacking a second prompt on dirty tabs.
+    // The lock-release observer must have seen the transaction still pending, so the close
+    // core's retry waits for cleanup rather than stacking a second prompt on dirty tabs.
     expect(seenAtLockRelease).toContain(true)
   })
 
   it('releases waiters on cancel so a deferred close retry cannot hang', async () => {
-    // App.tsx defers a second close request through discardSettled(). That waiter must be
+    // The close core defers a second close request through discardSettled(). That waiter must be
     // released on Cancel too — otherwise the retry hangs forever while the draft is kept.
     let finishConfirm!: (ok: boolean) => void
     confirm.mockImplementationOnce(

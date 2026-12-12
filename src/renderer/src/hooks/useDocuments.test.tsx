@@ -23,6 +23,10 @@ import {
 import { useUIStore } from '../store/ui'
 import { useTabsStore } from '../store/tabs'
 import { useNavigationHistory } from '../store/navigationHistory'
+import {
+  isWorkspaceOperationPending,
+  __resetWorkspaceTransactionForTests,
+} from '../lib/workspaceTransaction'
 
 // Initialise i18next: without it `t()` (used by the open-path dialogs) returns undefined.
 import '../i18n'
@@ -59,6 +63,14 @@ const docAt = (filePath: string): Document => ({
   filePath,
   title: filePath,
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 const api = {
   documents: {
@@ -113,6 +125,7 @@ beforeEach(() => {
   useUIStore.getState().setWorkspaceRoot(null)
   useUIStore.getState().setActiveDocumentId(null)
   useTabsStore.getState().reset()
+  __resetWorkspaceTransactionForTests()
 })
 
 describe('useDocuments — list query', () => {
@@ -348,6 +361,31 @@ describe('useOpenPaths', () => {
     expect(out).toBeNull()
   })
 
+  it('F14: holds the workspace transaction from resolvePaths through the open core', async () => {
+    const gate = deferred<{
+      directories: string[]
+      markdownFiles: string[]
+      explicitFiles: string[]
+    }>()
+    api.files.resolvePaths.mockImplementationOnce(() => gate.promise)
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    let opening!: Promise<unknown>
+    act(() => {
+      opening = result.current.mutateAsync(['/opened'])
+    })
+    await waitFor(() => expect(isWorkspaceOperationPending()).toBe(true))
+    gate.resolve({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+      explicitFiles: [],
+    })
+    await act(async () => {
+      await opening
+    })
+    expect(isWorkspaceOperationPending()).toBe(false)
+    expect(api.documents.importMany).toHaveBeenCalledWith(['/opened/a.md'])
+  })
+
   it('returns null when no markdown files are found', async () => {
     resolvePathsOnce({ directories: ['/d'], markdownFiles: [] })
     const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
@@ -356,6 +394,7 @@ describe('useOpenPaths', () => {
       out = await result.current.mutateAsync(['/d'])
     })
     expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
   it('returns null when the batch import yields zero documents', async () => {
@@ -370,6 +409,7 @@ describe('useOpenPaths', () => {
       out = await result.current.mutateAsync(['/d'])
     })
     expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
   // Opening a workspace replaces EVERY tab, so the discard guard must cover all dirty tabs
@@ -455,6 +495,7 @@ describe('useOpenPaths', () => {
       'background.md',
     )
     expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
     expect(useUIStore.getState().unsavedBuffers['background-doc']?.content).toBe('# background')
     expect(useTabsStore.getState().tabs.some((tab) => tab.id === background)).toBe(true)
@@ -668,6 +709,7 @@ describe('useOpenPaths', () => {
     const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
     await expect(result.current.mutateAsync(['/opened'])).rejects.toThrow('ipc down')
     expect(api.documents.importMany).not.toHaveBeenCalled()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
   it('falls back to the file parent dir when no directory is resolved', async () => {

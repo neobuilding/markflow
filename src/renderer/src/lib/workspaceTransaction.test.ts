@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
   isWorkspaceOperationPending,
   workspaceSettled,
-  waitForWorkspaceIdle,
   runWorkspaceOperation,
   __resetWorkspaceTransactionForTests,
   __acquireWorkspaceOperationForTests,
@@ -88,32 +87,32 @@ describe('workspaceTransaction — serialized workspace mutations', () => {
     await vi.waitFor(() => expect(results.sort()).toEqual([1, 2]))
   })
 
-  it('waitForWorkspaceIdle re-checks after waking (a new op may have taken the queue)', async () => {
+  it('queues operations in arrival order (a later waiter never overtakes an earlier one)', async () => {
+    // TWO waiters are required: with only one, a LIFO/unordered drain produces the same
+    // ['first:start', 'first:end', 'second:start'] as FIFO and the test cannot fail its claim.
+    const order: string[] = []
     const gate = deferred()
-    const first = runWorkspaceOperation(async () => {
-      await gate.promise
-    })
-    let idle = false
-    const waiting = waitForWorkspaceIdle().then(() => {
-      idle = true
-    })
+    const start = (name: string) =>
+      runWorkspaceOperation(async () => {
+        order.push(`${name}:start`)
+        if (name === 'first') await gate.promise
+        order.push(`${name}:end`)
+      })
+    const first = start('first')
+    const second = start('second')
+    const third = start('third')
     await Promise.resolve()
-    expect(idle).toBe(false)
+    expect(order).toEqual(['first:start'])
     gate.resolve()
-    // A second operation occupies the queue before the first waiter resumes.
-    const secondGate = deferred()
-    const second = runWorkspaceOperation(async () => {
-      await secondGate.promise
-    })
-    await Promise.resolve()
-    expect(idle).toBe(false)
-    secondGate.resolve()
-    await Promise.all([first, second, waiting])
-    expect(idle).toBe(true)
-  })
-
-  it('waitForWorkspaceIdle resolves immediately when idle', async () => {
-    await expect(waitForWorkspaceIdle()).resolves.toBeUndefined()
+    await Promise.all([first, second, third])
+    expect(order).toEqual([
+      'first:start',
+      'first:end',
+      'second:start',
+      'second:end',
+      'third:start',
+      'third:end',
+    ])
   })
 
   it('only drains waiters after the last occupied handle is released', async () => {

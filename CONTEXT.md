@@ -105,6 +105,16 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   tab id, file path, draft body and title, edit state, and the moved tab's current history entry
   as the destination window's first global entry (ADR-0040/0042). A main drag-session token is
   consumed exactly once; the source drops its tab only after the destination acknowledges the handoff.
+  A handoff the destination declined (its window is closing, or the file could not be imported) stays
+  **unacknowledged**: the source keeps its tab and its draft until the session expires (5s TTL). The
+  ACK is decided when the destination's tab, history and draft are in place; a failure before that
+  rolls the partial tab back and declines, while a later cache refresh or state bump that fails is
+  logged and still acknowledged, so no duplicate survives in both windows.
+- **Explicit file (指定文件)** — a file the user named in the request that opened a workspace
+  (OS file association, File > Open File, a dropped file, Save As into another root). Only explicit
+  files become tabs; a folder or common ancestor contributes sidebar entries only, and opening a
+  workspace never picks "the first file of the new root" (ADR-0040 §3 decision 4, ADR-0041 decision 8).
+  Main reports the named files separately from the expanded directory listing (`explicitFiles`).
 - **Navigation history (导航历史)** — the in-memory, app-session-lifetime, **one global stack per window**
   of document navigations (ADR-0042; supersedes ADR-0040's per-tab stacks), with a single cursor for
   Back/Forward. Each entry is `{ path, title?, openMode?, replayRoot?, tabId?, position? }`: `path` is

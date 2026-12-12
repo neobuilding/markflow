@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, waitFor } from '@testing-library/react'
 import { QueryClientProvider } from '@tanstack/react-query'
+import type { TabHandoff } from '../../../shared/tabTypes'
 import App from './App'
 import { useUIStore } from './store/ui'
 import { useTabsStore } from './store/tabs'
@@ -65,11 +66,48 @@ const appApi = {
   allowQuit: vi.fn(),
   setLanguage: vi.fn(),
 }
+// Named spy so the clean double-close test can assert the merge through its bridge side effect:
+// one closeWorkspace = one setWorkspaceRoot IPC (a clean workspace shows no dialog to count).
+const setWorkspaceRootSpy = vi.fn(async () => undefined)
 let finishFirstConfirm: (ok: boolean) => void = () => {}
 const dialogConfirm = vi.fn(
   async () => new Promise<boolean>((resolve) => (finishFirstConfirm = resolve)),
 )
 let quitCbs: Array<() => void> = []
+
+// Cross-window handoff delivery (ADR-0040 §3 decision 5). The destination ACKs only when it
+// really took the tab: the ACK is what makes the SOURCE dispose of its tab and its draft, so a
+// declined handoff (this window is closing) must stay unacknowledged.
+type TabAcceptCb = (data: { token: string; handoff: TabHandoff }) => void
+let tabAcceptCbs: TabAcceptCb[] = []
+const acceptAck = vi.fn(async () => {})
+const importDoc = vi.fn(async (path: string) => ({
+  id: 'imported-doc',
+  filePath: path,
+  title: 'a.md',
+  content: '',
+  wordCount: 0,
+  encoding: 'utf-8',
+  encodingConfidence: 1,
+  createdAt: 0,
+  updatedAt: 0,
+}))
+
+function handoff(): TabHandoff {
+  return {
+    tabId: 'tab-1',
+    documentId: 'doc-1',
+    filePath: '/notes/a.md',
+    workspaceRoot: '/notes',
+    content: '# draft',
+    title: 'a.md',
+    external: false,
+    isNewUnsaved: false,
+    eol: '\n',
+    history: [],
+    cursor: -1,
+  }
+}
 
 // App.tsx imports the `queryClient` singleton from ./lib/queryClient and calls
 // `queryClient.invalidateQueries` directly (NOT via useQueryClient). So the spy
@@ -104,6 +142,17 @@ function mountApp() {
       list: listSpy,
       get: vi.fn().mockResolvedValue(null),
       create: createSpy,
+      import: importDoc,
+    },
+    onTabAccept: (cb: TabAcceptCb) => {
+      tabAcceptCbs.push(cb)
+      return () => {
+        tabAcceptCbs = tabAcceptCbs.filter((c) => c !== cb)
+      }
+    },
+    tabs: {
+      acceptAck,
+      takeHandoff: vi.fn(async () => null),
     },
     dialog: {
       confirm: dialogConfirm,
@@ -482,20 +531,22 @@ describe('App — window-level shortcut guards (modal owns the keyboard)', () =>
   })
 })
 
-describe('App — deferred close retry (dialogOpen subscription)', () => {
+describe('App — deferred close retry (quit adapter waits for dialog idle)', () => {
   beforeEach(() => {
     quitCbs = []
     dialogConfirm.mockClear()
     appApi.notifyQuitPending.mockClear()
     appApi.allowQuit.mockClear()
+    setWorkspaceRootSpy.mockClear()
     useTabsStore.getState().reset()
     useUIStore.setState({ unsavedBuffers: {}, dirty: false, dialogOpen: false })
   })
 
   it('waits for the in-flight discard to settle, then treats Cancel as a second close request', async () => {
-    // A window-close request arrives while the first dirty dialog is still pending. App must
-    // defer its retry through discardSettled(); after Cancel settles the transaction the retry
-    // legitimately asks again — a distinct request, not a stacked duplicate of the first dialog.
+    // A window-close request arrives while the first dirty dialog is still pending. App delegates
+    // to closeWorkspaceSession, which defers via waitForDialogIdle/discardSettled(); after Cancel
+    // settles the transaction the retry legitimately asks again — a distinct request, not a
+    // stacked duplicate of the first dialog.
     useTabsStore.getState().openTab('doc-a', { tabId: 'a', title: 'a.md' })
     useUIStore.getState().reportUnsavedBuffer('doc-a', '# kept', 'a.md')
 
@@ -552,7 +603,7 @@ describe('App — F14/F15 unified close adapters', () => {
         })),
         create: createSpy,
         delete: vi.fn(async () => undefined),
-        setWorkspaceRoot: vi.fn(async () => undefined),
+        setWorkspaceRoot: setWorkspaceRootSpy,
         eol: vi.fn(async () => '\n'),
         import: vi.fn(async (path: string) => ({
           id: `imported-${path}`,
@@ -618,6 +669,34 @@ describe('App — F14/F15 unified close adapters', () => {
     expect(useTabsStore.getState().tabs).toEqual([])
   })
 
+  it('a clean-workspace double close still merges into one teardown and one allowQuit', async () => {
+    // N9: merging is not conditional on dirty content. A clean workspace shows no prompt and only
+    // the quit adapter owns allowQuit, so neither assertion can detect a de-merge: assert the
+    // close core's observable side effect instead — one closeWorkspace = one setWorkspaceRoot IPC.
+    // Gate the close through an in-flight workspace operation to make the two requests overlap.
+    mountWithCloseApis()
+    let release!: () => void
+    const busy = runWorkspaceOperation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+    )
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+
+    menuCbs['close-workspace'][0]()
+    quitCbs[0]()
+    expect(appApi.notifyQuitPending).toHaveBeenCalled()
+
+    release()
+    await busy
+    await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
+    expect(setWorkspaceRootSpy).toHaveBeenCalledTimes(1)
+    expect(dialogConfirm).not.toHaveBeenCalled()
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
+    expect(useTabsStore.getState().tabs).toEqual([])
+  })
+
   it('menu close-workspace and X merge into one confirmation and one allowQuit', async () => {
     mountWithCloseApis()
     useTabsStore.getState().openTab('a', { tabId: 'a' })
@@ -631,6 +710,124 @@ describe('App — F14/F15 unified close adapters', () => {
     finishFirstConfirm(true)
     await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
     expect(dialogConfirm).toHaveBeenCalledTimes(1)
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
+  })
+})
+
+// The ACK is the contract between the two windows: the destination sends it once it really took
+// the tab, and the SOURCE disposes of its tab and its unsaved draft only after the ACK arrives
+// (ADR-0040 §3 decision 5). A declined handoff must therefore stay unacknowledged — otherwise
+// the source loses a tab (and its draft) for a move that never happened.
+describe('App — cross-window handoff acknowledgement', () => {
+  function mountWithHandoffApis(): void {
+    const noop = () => () => {}
+    ;(window as unknown as { api: unknown }).api = {
+      onFolderChanged: noop,
+      onDocumentRefresh: noop,
+      onFileChanged: noop,
+      onOpenPaths: noop,
+      onMenuEvent: noop,
+      onAppRequestQuit: (cb: () => void) => {
+        quitCbs.push(cb)
+        return () => {
+          quitCbs = quitCbs.filter((item) => item !== cb)
+        }
+      },
+      onTabAccept: (cb: TabAcceptCb) => {
+        tabAcceptCbs.push(cb)
+        return () => {
+          tabAcceptCbs = tabAcceptCbs.filter((c) => c !== cb)
+        }
+      },
+      tabs: {
+        acceptAck,
+        takeHandoff: vi.fn(async () => null),
+      },
+      app: appApi,
+      documents: {
+        list: listSpy,
+        get: vi.fn(async () => null),
+        create: createSpy,
+        import: importDoc,
+        delete: vi.fn(async () => undefined),
+        setWorkspaceRoot: vi.fn(async () => undefined),
+        eol: vi.fn(async () => '\n'),
+        importMany: vi.fn(async () => []),
+      },
+      files: {
+        resolvePaths: vi.fn(async () => ({ directories: [], markdownFiles: [] })),
+      },
+      dialog: { confirm: dialogConfirm },
+      menu: menuApi,
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    )
+  }
+
+  beforeEach(() => {
+    __resetCloseSessionForTests()
+    __resetWorkspaceTransactionForTests()
+    __resetDiscardForTests()
+    appApi.notifyQuitPending.mockClear()
+    appApi.allowQuit.mockClear()
+    dialogConfirm.mockClear()
+    acceptAck.mockClear()
+    importDoc.mockClear()
+    tabAcceptCbs = []
+    quitCbs = []
+    useTabsStore.getState().reset()
+    useUIStore.setState({
+      unsavedBuffers: {},
+      dirty: false,
+      dialogOpen: false,
+      workspaceRoot: null,
+      activeDocumentId: null,
+    })
+  })
+
+  it('acknowledges a handoff the destination really took', async () => {
+    mountWithHandoffApis()
+    expect(tabAcceptCbs).toHaveLength(1)
+
+    tabAcceptCbs[0]({ token: 'token-1', handoff: handoff() })
+
+    await vi.waitFor(() => expect(acceptAck).toHaveBeenCalledWith('token-1'))
+    expect(useTabsStore.getState().tabs).toHaveLength(1)
+  })
+
+  it('does not acknowledge a handoff that arrives while the window is closing', async () => {
+    mountWithHandoffApis()
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    useUIStore.getState().reportUnsavedBuffer('a', '# draft', 'a.md')
+    quitCbs[0]()
+    await vi.waitFor(() => expect(dialogConfirm).toHaveBeenCalledTimes(1))
+
+    tabAcceptCbs[0]({ token: 'token-2', handoff: handoff() })
+    // Flush the handler's promise chain: a macrotask boundary is enough for the microtask chain
+    // (accept → then → acceptAck) to settle.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(acceptAck).not.toHaveBeenCalled()
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a'])
+    finishFirstConfirm(false)
+  })
+
+  it('does not acknowledge a handoff that arrives after the quit-close succeeded', async () => {
+    // The quit adapter is the only caller that passes `quitsWindow: true`. Without that flag the
+    // sticky latch is never set and a late handoff would rebuild the workspace in a dying window
+    // (N9) — this test is what pins the adapter's wiring.
+    mountWithHandoffApis()
+    quitCbs[0]()
+    await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
+
+    tabAcceptCbs[0]({ token: 'token-3', handoff: handoff() })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(acceptAck).not.toHaveBeenCalled()
+    expect(useTabsStore.getState().tabs).toEqual([])
     expect(useUIStore.getState().workspaceRoot).toBeNull()
   })
 })

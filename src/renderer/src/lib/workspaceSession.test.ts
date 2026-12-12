@@ -8,6 +8,7 @@ import {
   applyWorkspaceRoot,
   closeWorkspaceSession,
   isCloseSessionPending,
+  isWindowQuitting,
   openWorkspaceCore,
   waitForDialogIdle,
   __resetCloseSessionForTests,
@@ -56,7 +57,7 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
 beforeEach(async () => {
   vi.clearAllMocks()
   confirm.mockReset()
-  confirm.mockResolvedValue(true as never)
+  confirm.mockResolvedValue(true)
   __resetCloseSessionForTests()
   __resetWorkspaceTransactionForTests()
   ;(window as unknown as { api: unknown }).api = {
@@ -107,7 +108,10 @@ describe('workspaceSession — mechanical root swap and open core', () => {
     expect(idle).toBe(false)
     useUIStore.getState().setDialogOpen(false)
     vi.mocked(discardSettled).mockReturnValueOnce(gate.promise)
-    await Promise.resolve()
+    // The in-flight discard transaction must hold the workspace open: the close/open core waits
+    // for it before it touches tabs (ADR-0040 §3.7). Assert the wait itself, not only the
+    // timing — a timing-only assertion passes even when the wait is missing.
+    await vi.waitFor(() => expect(vi.mocked(discardSettled)).toHaveBeenCalled())
     expect(idle).toBe(false)
     gate.resolve()
     await vi.waitFor(() => expect(idle).toBe(true))
@@ -203,6 +207,41 @@ describe('workspaceSession — mechanical root swap and open core', () => {
     expect(useNavigationHistory.getState().entries.map((e) => e.path)).toEqual(['/dir/named.md'])
   })
 
+  it('matches explicitly named files by the platform case rule', async () => {
+    // VS Code's rule (lib/utils): only Linux is case-sensitive. A named file whose case differs
+    // from the imported path must match on Windows/macOS and must NOT match on Linux, otherwise a
+    // file the user never named becomes a tab (or the named one silently stays closed).
+    const WIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0'
+    const LINUX_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0'
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    const setUa = (ua: string) =>
+      Object.defineProperty(navigator, 'userAgent', { value: ua, configurable: true })
+    const named = doc('doc-a', '/dir/a.md')
+    const openWithMismatchedCase = () =>
+      openWorkspaceCore({
+        root: '/dir',
+        files: ['/dir/a.md'],
+        explicitFiles: ['/DIR/A.MD'],
+        importFiles: async () => [named],
+        t,
+      })
+
+    try {
+      setUa(WIN_UA)
+      await openWithMismatchedCase()
+      expect(useTabsStore.getState().tabs).toHaveLength(1)
+
+      useTabsStore.getState().reset()
+      useNavigationHistory.getState().reset()
+      setUa(LINUX_UA)
+      await openWithMismatchedCase()
+      expect(useTabsStore.getState().tabs).toEqual([])
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, 'userAgent', descriptor)
+      else delete (navigator as unknown as { userAgent?: string }).userAgent
+    }
+  })
+
   it('ignores an explicit file the import did not return', async () => {
     // A file outside the root is skipped by `documents:import-many` (D20). It must not leave a
     // phantom tab behind.
@@ -254,7 +293,7 @@ describe('workspaceSession — mechanical root swap and open core', () => {
   it('does not touch the workspace when the user cancels the dirty prompt', async () => {
     useTabsStore.getState().openTab('doc', { title: 'doc.md' })
     useUIStore.getState().reportUnsavedBuffer('doc', '# kept', 'doc.md')
-    confirm.mockResolvedValueOnce(false as never)
+    confirm.mockResolvedValueOnce(false)
     const importFiles = vi.fn(async () => [])
     const result = await openWorkspaceCore({
       root: '/new',
@@ -266,6 +305,30 @@ describe('workspaceSession — mechanical root swap and open core', () => {
     expect(result).toBeNull()
     expect(importFiles).not.toHaveBeenCalled()
     expect(window.api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
+  })
+
+  it('keeps every draft when a capability lock flips while the open prompt is up', async () => {
+    // ADR-0040 §3.7: a lock (save / export / printing) that flips while the native prompt is up
+    // must keep every draft. Opening replaces the whole workspace, so the open core re-checks the
+    // lock the same way the close core does — otherwise the edit would vanish silently.
+    useTabsStore.getState().openTab('doc', { title: 'doc.md' })
+    useUIStore.getState().reportUnsavedBuffer('doc', '# kept', 'doc.md')
+    confirm.mockImplementationOnce(async () => {
+      useUIStore.setState({ saving: true })
+      return true
+    })
+    const importFiles = vi.fn(async () => [])
+    const result = await openWorkspaceCore({
+      root: '/new',
+      files: [],
+      explicitFiles: [],
+      importFiles,
+      t,
+    })
+    expect(result).toBeNull()
+    expect(importFiles).not.toHaveBeenCalled()
+    expect(useUIStore.getState().unsavedBuffers['doc']?.content).toBe('# kept')
     expect(useUIStore.getState().workspaceRoot).toBeNull()
   })
 })
@@ -373,6 +436,43 @@ describe('workspaceSession — close session', () => {
     expect(isCloseSessionPending()).toBe(false)
   })
 
+  it('merges a clean-workspace double close into one prompt and one onClosed per adapter', async () => {
+    // N9 requires merging even with no dirty content. A clean workspace never reaches the native
+    // prompt, so gate confirmAndDiscardDirtyTabs itself to keep the first request in flight;
+    // without the merge the second would run its own close and fire its own onClosed.
+    const finishDiscard = deferred<boolean>()
+    vi.mocked(confirmAndDiscardDirtyTabs).mockImplementationOnce(() => finishDiscard.promise)
+    const firstDeferred = vi.fn()
+    const secondDeferred = vi.fn()
+    const firstClosed = vi.fn()
+    const secondClosed = vi.fn()
+    const first = closeWorkspaceSession({
+      t,
+      onDeferred: firstDeferred,
+      onClosed: firstClosed,
+      quitsWindow: true,
+    })
+    const second = closeWorkspaceSession({
+      t,
+      onDeferred: secondDeferred,
+      onClosed: secondClosed,
+      quitsWindow: true,
+    })
+    expect(isCloseSessionPending()).toBe(true)
+    await vi.waitFor(() => expect(confirmAndDiscardDirtyTabs).toHaveBeenCalledTimes(1))
+    finishDiscard.resolve(true)
+    await Promise.all([first, second])
+
+    expect(confirmAndDiscardDirtyTabs).toHaveBeenCalledTimes(1)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(firstClosed).toHaveBeenCalledTimes(1)
+    expect(secondClosed).toHaveBeenCalledTimes(1)
+    expect(firstDeferred).toHaveBeenCalled()
+    expect(secondDeferred).toHaveBeenCalled()
+    expect(isWindowQuitting()).toBe(true)
+    expect(isCloseSessionPending()).toBe(false)
+  })
+
   it('absorbs a second close request while the first prompt is still open', async () => {
     const finishConfirm = deferred<boolean>()
     confirm.mockImplementationOnce(() => finishConfirm.promise)
@@ -389,7 +489,7 @@ describe('workspaceSession — close session', () => {
     })
     expect(isCloseSessionPending()).toBe(true)
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
-    finishConfirm.resolve(false as never)
+    finishConfirm.resolve(false)
     await Promise.all([first, second])
     // Merging means the second request joins the SAME prompt. Cancel vetoes the close, so it must
     // neither re-ask nor report a close to its adapter (the main-process `allowQuit`).
@@ -449,7 +549,7 @@ describe('workspaceSession — close session', () => {
   it('does not run onClosed when the user cancels', async () => {
     useTabsStore.getState().openTab('doc', { title: 'doc.md' })
     useUIStore.getState().reportUnsavedBuffer('doc', '# kept', 'doc.md')
-    confirm.mockResolvedValueOnce(false as never)
+    confirm.mockResolvedValueOnce(false)
     const onClosed = vi.fn()
     expect(await closeWorkspaceSession({ t, onClosed })).toBe(false)
     expect(onClosed).not.toHaveBeenCalled()
@@ -463,5 +563,44 @@ describe('workspaceSession — close session', () => {
     await closeWorkspaceSession({ t, onClosed: first })
     await closeWorkspaceSession({ t, onClosed: second })
     expect(second).toHaveBeenCalledTimes(1)
+  })
+
+  it('latches the quitting state after a successful quit-close', async () => {
+    // The window is about to be destroyed. A handoff that arrives in the meantime must not
+    // rebuild tabs/root in it (N9), so the quit-close latches a sticky flag.
+    expect(isWindowQuitting()).toBe(false)
+    expect(await closeWorkspaceSession({ t, quitsWindow: true })).toBe(true)
+    expect(isWindowQuitting()).toBe(true)
+  })
+
+  it('does not latch the quitting state when the close only closes the workspace', async () => {
+    // "Close workspace" keeps the window alive: a later handoff may still arrive and must be
+    // accepted, so the sticky quitting flag must not be set.
+    expect(await closeWorkspaceSession({ t })).toBe(true)
+    expect(isWindowQuitting()).toBe(false)
+  })
+
+  it('does not latch the quitting state when the quit-close is refused', async () => {
+    useTabsStore.getState().openTab('doc', { title: 'doc.md' })
+    useUIStore.getState().reportUnsavedBuffer('doc', '# kept', 'doc.md')
+    confirm.mockResolvedValueOnce(false)
+    expect(await closeWorkspaceSession({ t, quitsWindow: true })).toBe(false)
+    expect(isWindowQuitting()).toBe(false)
+  })
+
+  it('latches the quitting state when a quit request joins an already-closed entry', async () => {
+    // The owner completed a plain "close workspace" and is inside its success callbacks, so its
+    // own latch branch already ran. A quit request joining here still means the window goes away:
+    // it must latch before it calls allowQuit, or a late handoff could rebuild the workspace.
+    let latchedWhenJoined: boolean | null = null
+    await closeWorkspaceSession({
+      t,
+      onClosed: () => {
+        void closeWorkspaceSession({ t, quitsWindow: true, onClosed: () => {} })
+        latchedWhenJoined = isWindowQuitting()
+      },
+    })
+    expect(latchedWhenJoined).toBe(true)
+    expect(isWindowQuitting()).toBe(true)
   })
 })

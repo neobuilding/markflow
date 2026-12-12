@@ -209,6 +209,38 @@ describe('TabBar (ADR-0040)', () => {
     expect(tabsApi.detach).not.toHaveBeenCalled()
   })
 
+  it('does not detach a same-window drop when a new drag starts during the 50ms guard', async () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
+    mount()
+    const makeTransfer = () => ({
+      setData: vi.fn(),
+      getData: vi.fn(() => ''),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    })
+    const tabs = screen.getAllByRole('tab')
+    const first = makeTransfer()
+    fireEvent.dragStart(tabs[0], { dataTransfer: first })
+    const firstToken = JSON.parse((first.setData as ReturnType<typeof vi.fn>).mock.calls[0][1])
+      .token as string
+    ;(first.getData as ReturnType<typeof vi.fn>).mockImplementation((type: string) =>
+      type === 'application/x-markflow-tab'
+        ? JSON.stringify({ token: firstToken, tabId: 'a' })
+        : '',
+    )
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer: first })
+    })
+    fireEvent.dragEnd(tabs[0], { dataTransfer: first })
+    // A second drag inside the grace period resets the shared flag: that must not turn the
+    // FIRST drag's already-handled same-window drop into a detach (component-level seam).
+    fireEvent.dragStart(tabs[1], { dataTransfer: makeTransfer() })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+    expect(tabsApi.cancelDrag).toHaveBeenCalledWith(firstToken)
+  })
+
   it('cancels the drag when the drop IPC rejects, so no same-window detach is suppressed', async () => {
     useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
     mount()

@@ -410,6 +410,7 @@ export default function App(): React.ReactElement {
         t,
         onDeferred: () => window.api.app.notifyQuitPending(),
         onClosed: () => window.api.app.allowQuit(),
+        quitsWindow: true,
       })
     })
     return () => remove()
@@ -418,10 +419,19 @@ export default function App(): React.ReactElement {
   // ADR-0040: a cross-window drop / detached tab arrives here. Seed the tab with its
   // draft and history, then ACK so the source releases its own copy. A new window reads
   // the handoff from main directly (tabs:take-handoff) instead of this event.
+  //
+  // The ACK is only sent when the destination really took the tab: acknowledging a declined
+  // handoff (this window is closing, or the file could not be imported) would make the SOURCE
+  // dispose of its tab and its unsaved draft for a move that never happened (ADR-0040 §3
+  // decision 5: the source disposes only after the destination ACKs; otherwise the session
+  // expires after the 5s TTL and the source keeps its tab).
   useEffect(() => {
     if (!window.api?.onTabAccept || !window.api?.tabs) return
     const remove = window.api.onTabAccept(({ token, handoff }) => {
-      void acceptTabHandoff(handoff).then(() => window.api.tabs.acceptAck(token))
+      void acceptTabHandoff(handoff).then((accepted) => {
+        if (!accepted) return
+        return window.api.tabs.acceptAck(token)
+      })
     })
     return () => remove()
   }, [])

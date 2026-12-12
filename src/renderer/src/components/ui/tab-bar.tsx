@@ -172,8 +172,12 @@ export function TabBar(): React.ReactElement {
     const token = dragTokenRef.current
     dragTokenRef.current = null
     if (!token) return
+    // Snapshot at dragend: `drop` precedes `dragend`, so this already reflects a same-window
+    // drop. A NEW drag can start inside the 50ms grace period and reset `dropHandledRef`; that
+    // must not turn the FIRST drag's handled drop into a detach.
+    const handledByDrop = dropHandledRef.current
     setTimeout(() => {
-      if (dropHandledRef.current) return
+      if (handledByDrop) return
       void window.api.tabs.detach(token)
     }, 50)
   }

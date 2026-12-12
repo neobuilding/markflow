@@ -70,6 +70,7 @@ describe('switchWorkspace', () => {
       printing: false,
       exporting: false,
       exportOpen: false,
+      saving: false,
       unsavedBuffers: {},
     })
     useNavigationHistory.getState().reset()
@@ -128,6 +129,10 @@ describe('switchWorkspace', () => {
     // document-less branches are hidden by default (ADR-0010).
     expect(api.files.resolvePaths).toHaveBeenCalledWith(['D:/other'])
     expect(api.documents.importMany).toHaveBeenCalledWith(['D:/other/alpha.md', 'D:/other/beta.md'])
+    // F16: backfill is sidebar-only. No tab and no initial history for the new root's first file.
+    expect(useTabsStore.getState().tabs).toEqual([])
+    expect(api.documents.import).not.toHaveBeenCalled()
+    expect(history()).toEqual([])
   })
 
   it('does not import the opened target twice while back-filling the new root', async () => {
@@ -460,6 +465,30 @@ describe('switchWorkspace', () => {
     expect(useTabsStore.getState().tabs).toHaveLength(2)
     expect(useUIStore.getState().unsavedBuffers['b']?.content).toBe('draft-b')
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+  })
+
+  it('ADR-0040: refuses the switch when a capability lock flips while the aggregate prompt is up', async () => {
+    // ADR-0040 §3.7: a lock (save / export / printing) that flips while the native prompt is up
+    // must keep every draft. The switch closes the out-of-root tabs after that prompt, so it has
+    // to re-check the lock — otherwise the edits would be discarded on top of a running save.
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'c' ? 'D:/outside/c.md' : `C:/notes/${id}.md`, id),
+    )
+    api.dialog.confirm.mockImplementationOnce(async () => {
+      useUIStore.setState({ saving: true })
+      return true
+    })
+    const tabs = useTabsStore.getState()
+    tabs.openTab('a', { tabId: 'a', title: 'a' })
+    tabs.openTab('b', { tabId: 'b', title: 'b', activate: false })
+    tabs.openTab('c', { tabId: 'c', title: 'c', activate: false })
+    useUIStore.getState().reportUnsavedBuffer('c', 'draft-c')
+
+    await expect(switchWorkspace('C:/notes', { record: false })).resolves.toBe(false)
+
+    expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+    expect(useTabsStore.getState().tabs).toHaveLength(3)
+    expect(useUIStore.getState().unsavedBuffers['c']?.content).toBe('draft-c')
   })
 
   it('ADR-0040: a kept tab whose re-import fails is closed with its buffer', async () => {

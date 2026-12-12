@@ -7,7 +7,9 @@ type TFunction = typeof t
 
 // A native dialog lock is released in `withDialogLock`'s finally, BEFORE the per-tab cleanup
 // below finishes. A second close request arriving in that window must not stack a new prompt
-// while the tabs are still dirty (App.tsx subscribes to dialogOpen and retries synchronously).
+// while the tabs are still dirty. The close core (`workspaceSession.ts:waitForDialogIdle`)
+// subscribes to `dialogOpen` and, once it clears, awaits `discardSettled()` before retrying;
+// App.tsx itself has no dialogOpen subscription (the quit adapter calls closeWorkspaceSession).
 // A counter (not a boolean) keeps nested/concurrent transactions correct.
 let pendingDiscards = 0
 let pendingResolvers: Array<() => void> = []

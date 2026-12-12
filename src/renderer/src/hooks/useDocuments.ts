@@ -335,8 +335,10 @@ export function useOpenPaths() {
         const files = markdownFiles.filter((f) => isDirInFolder(f, root))
         // The files the user NAMED — not the first file of the new root. The main handler expands a
         // named file into its whole directory for the sidebar, so only this list distinguishes
-        // "open this file" from "open this folder" (ADR-0041 decision 8). The handler always
-        // returns the field; the fallback only keeps an older test double from throwing.
+        // "open this file" from "open this folder" (ADR-0041 decision 8). D20 still applies: a
+        // named file outside the resolved root is not importable, so it is dropped here and the
+        // open core turns it into no tab at all (never a phantom one). The handler always returns
+        // the field; the fallback only keeps a stale test double from throwing.
         const explicitFiles = (resolved.explicitFiles ?? []).filter((f) => isDirInFolder(f, root))
         const opened = await openWorkspaceCore({
           root,

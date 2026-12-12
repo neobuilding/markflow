@@ -1,7 +1,9 @@
 // F14: ONE serialized queue for every destructive workspace mutation (open / switch / close /
 // cross-window handoff). A counter (not a boolean) lets several waiters queue without losing any;
-// `begin` is private so callers cannot bypass the queue. There is deliberately no cancellation:
-// a workspace operation either finishes and releases, or throws and releases in `finally`.
+// waiters drain in arrival order (`resolvers` is appended and drained FIFO), so a later operation
+// never overtakes an earlier one. `begin` is private so callers cannot bypass the queue. There is
+// deliberately no cancellation: an operation either finishes and releases, or throws and releases
+// in `finally`.
 
 let pending = 0
 let resolvers: Array<() => void> = []
@@ -31,11 +33,6 @@ function begin(): () => void {
       for (const resolve of waiting) resolve()
     }
   }
-}
-
-/** Wait until the queue is idle, re-checking after each wake-up (a new op may have taken it). */
-export async function waitForWorkspaceIdle(): Promise<void> {
-  while (isWorkspaceOperationPending()) await workspaceSettled()
 }
 
 /**

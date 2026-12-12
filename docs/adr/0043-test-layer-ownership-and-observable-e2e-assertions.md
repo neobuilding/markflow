@@ -26,7 +26,7 @@ The same audit found documentation drift: ADR-0004 and CONTRIBUTING described th
 - **Assertion boundary exception** — an e2e assertion whose target is not DOM because the target itself is a system boundary, or a narrowly approved interface for which a normal DOM assertion cannot express the claim. It is a category **plus** a per-finding approval, never a file-wide exemption.
 - **ACT exception** — an internal hook, bridge call or native API that triggers the behaviour because no real UI path exists, or because the call itself is the boundary. Marked in-line by category.
 - **arrange hook marker** — an internal hook used only to prepare a deterministic fixture. It is not a boundary exception, requires no five-field record and must never be the value an `expect` reads.
-- **Business combination matrix** — semantic requirement dimensions only (`pinned/preview`, `clean/dirty`, `Cancel/Discard`, …). Viewport/OS/language are named environments, not matrix dimensions.
+- **Business combination matrix** — semantic requirement dimensions only (`pinned/unpinned`, `clean/dirty`, `Cancel/Discard`, …). Viewport/OS/language are named environments, not matrix dimensions.
 
 The authoritative definitions of these terms live in `docs/agents/testing.md`; the list above summarises the glossary for this decision.
 

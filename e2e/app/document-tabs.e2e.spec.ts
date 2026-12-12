@@ -88,6 +88,27 @@ test.describe('document tabs', () => {
   }): number =>
     Math.round((sample.editor / Math.max(1, sample.editorMax)) * Math.max(1, sample.previewMax))
 
+  // Parking a viewport is an arrange step, not an assertion: sample the RENDERED geometry until
+  // both panes stop moving instead of guessing with a fixed sleep. A slow runner can still be
+  // mid-scroll after 120/150 ms, which makes the captured baseline flaky; expect.poll on geometry
+  // a locator cannot express is the web-first equivalent (ADR-0043).
+  const waitForPanesToSettle = async (message: string) => {
+    let previous = ''
+    let stableSamples = 0
+    await expect
+      .poll(
+        async () => {
+          const panes = await readPanes(handle.page)
+          const sample = `${panes.editor}:${panes.preview}`
+          stableSamples = sample === previous ? stableSamples + 1 : 0
+          previous = sample
+          return stableSamples
+        },
+        { message },
+      )
+      .toBeGreaterThanOrEqual(2)
+  }
+
   test('arrow keys switch tabs and the editor binds to the target document', async () => {
     await handle.page.evaluate(async () => {
       const docs = await window.api.documents.list()
@@ -310,7 +331,7 @@ test.describe('document tabs', () => {
       if (!box) throw new Error('the editor pane is not visible')
       await handle.page.mouse.move(box.x + 60, box.y + 60)
       await handle.page.mouse.wheel(0, wheelDelta)
-      await handle.page.waitForTimeout(120)
+      await waitForPanesToSettle(`parked panes ${label}`)
       const parked = await readPanes(handle.page)
       expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
       // Parked deep enough that "restored" and "back to the top" are unmistakably different.
@@ -441,7 +462,7 @@ test.describe('document tabs', () => {
       if (!box) throw new Error('the editor pane is not visible')
       await handle.page.mouse.move(box.x + 60, box.y + 60)
       await handle.page.mouse.wheel(0, wheel)
-      await handle.page.waitForTimeout(150)
+      await waitForPanesToSettle(`real-doc parked panes ${label}`)
       const parked = await readPanes(handle.page)
       expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
       expect(projectPreview(parked), `parked preview ${label}`).toBeGreaterThan(150)
@@ -686,7 +707,8 @@ test.describe('document tabs', () => {
     await handle.electronApp.evaluate((electron: any) => {
       electron.BrowserWindow.getAllWindows()[0]?.close()
     }, undefined)
-    await handle.page.waitForTimeout(300)
+    // The recorded prompt is the synchronization point (a fixed sleep is a guess on a slow host).
+    await expect.poll(async () => (await getConfirmCalls(handle)).length).toBe(1)
     // Cancel (response 0) vetoes the whole close.
     expect(handle.electronApp.windows().length).toBe(windowsBefore)
     const calls = await getConfirmCalls(handle)
@@ -722,7 +744,21 @@ test.describe('document tabs', () => {
     await menuClick
     await expect.poll(async () => (await getConfirmCalls(handle)).length).toBe(1)
     await releaseConfirm(handle, 0)
-    await handle.page.waitForTimeout(300)
+    // Wait until the confirm record STOPS growing instead of sleeping a fixed amount: a merged
+    // request must not open a second prompt after the veto. Two consecutive equal readings mean
+    // the app had time to record a late prompt and did not.
+    let previous = -1
+    await expect
+      .poll(
+        async () => {
+          const count = (await getConfirmCalls(handle)).length
+          const stable = count === previous ? count : -1
+          previous = count
+          return stable
+        },
+        { timeout: 5000 },
+      )
+      .toBe(1)
     expect(handle.electronApp.windows().length).toBe(windowsBefore)
     const calls = await getConfirmCalls(handle)
     expect(calls).toHaveLength(1)

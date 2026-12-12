@@ -103,5 +103,13 @@ test.describe('tab drag cross-window', () => {
       second.getByTestId('tab-bar').getByRole('tab').filter({ hasText: movedTitle }),
     ).toHaveCount(1)
     await expect(second.locator('.cm-content')).toBeVisible()
+    // ADR-0040 §3 decision 5: the ACK is what lets the source release its copy. Assert the
+    // source side too — a destination that arrived but never ACKed would still pass the checks
+    // above, while leaving the user with the same document open in both windows. The strip stays
+    // mounted in the empty state, so a visible, tab-less bar distinguishes "the tab was removed"
+    // from "the whole strip unmounted".
+    const sourceTabBar = handle.page.getByTestId('tab-bar')
+    await expect(sourceTabBar).toBeVisible()
+    await expect(sourceTabBar.getByRole('tab')).toHaveCount(0)
   })
 })

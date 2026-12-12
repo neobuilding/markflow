@@ -32,6 +32,7 @@ export async function resetAppState(handle: AppHandle): Promise<void> {
       __confirmCalls?: unknown[]
       __nativeShowMessageBox?: unknown
       __confirmResponse?: number
+      __mf_confirm_gate?: unknown
     }
     const dialog = (electron as { dialog: { showMessageBox: unknown } }).dialog
     if (g.__nativeShowMessageBox) {
@@ -42,6 +43,9 @@ export async function resetAppState(handle: AppHandle): Promise<void> {
     g.__mf_confirm_calls = []
     g.__confirmCalls = []
     delete g.__confirmResponse
+    // A `deferFirst` prompt holds a pending resolver in `__mf_confirm_gate`. Leaving it behind
+    // would make the NEXT case's dialog answer the PREVIOUS case's question.
+    delete g.__mf_confirm_gate
   })
   await page.reload()
   await waitForAppReady(page)

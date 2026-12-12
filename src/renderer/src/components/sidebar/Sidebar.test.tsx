@@ -1220,6 +1220,7 @@ describe('Sidebar — current folder bar context menu', () => {
   it('disables close-workspace while exporting', async () => {
     useUIStore.getState().setExportOpen(true)
     mount()
+    expect(screen.getByTestId('close-workspace-btn')).toBeDisabled()
     fireEvent.contextMenu(screen.getByTestId('current-folder-bar'))
     expect(await screen.findByTestId('side-close-workspace')).toHaveAttribute(
       'aria-disabled',
