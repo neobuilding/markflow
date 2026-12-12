@@ -286,8 +286,8 @@ export const zhCN: Record<TranslationKey, string> = {
   'tab.list': '打开的文档',
   'tab.untitled': '未命名',
   // ADR-0041：未固定标签用斜体显示；以下后缀只用于 tooltip/ARIA，不进入可见标签文本。
-  'tab.previewTooltip': '（未固定）',
-  'tab.previewAria': '，未固定',
+  'tab.unpinnedTooltip': '（未固定）',
+  'tab.unpinnedAria': '，未固定',
   'tab.pin': '固定',
   'tab.close': '关闭',
   'tab.closeOthers': '关闭其他标签页',

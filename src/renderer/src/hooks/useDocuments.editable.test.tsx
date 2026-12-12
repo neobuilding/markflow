@@ -123,6 +123,8 @@ describe('editable mode — switching files always returns to read-only', () => 
     const openPaths = result.current
     await act(async () => {
       await openPaths.mutateAsync(['/a.md'])
+      // F16: a directory-style open only imports; the user's first click creates the tab.
+      await useUIStore.getState().selectDocument('a')
     })
     expect(useUIStore.getState().editable).toBe(false)
   })
@@ -132,6 +134,7 @@ describe('editable mode — switching files always returns to read-only', () => 
     const openPaths = result.current
     await act(async () => {
       await openPaths.mutateAsync(['/a.md'])
+      await useUIStore.getState().selectDocument('a')
     })
     await act(async () => {
       await useUIStore.getState().toggleEditable()
@@ -140,6 +143,7 @@ describe('editable mode — switching files always returns to read-only', () => 
 
     await act(async () => {
       await openPaths.mutateAsync(['/b.md'])
+      await useUIStore.getState().selectDocument('b')
     })
     // Switching documents must reset to read-only.
     expect(useUIStore.getState().editable).toBe(false)
@@ -178,6 +182,7 @@ describe('editable mode — switching files always returns to read-only', () => 
     const openPaths = openRes.current
     await act(async () => {
       await openPaths.mutateAsync(['/b.md'])
+      await useUIStore.getState().selectDocument('b')
     })
     expect(useUIStore.getState().editable).toBe(false)
   })

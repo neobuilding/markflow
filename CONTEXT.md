@@ -16,9 +16,9 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   hidden default location.
 - **Memory-only document** — a draft created via `documents:create` with `memoryOnly: true`: no file is
   written and no watcher is attached; the store holds a row with `file_path = ''` and the UI marks it
-  `isNewUnsaved`. Switching files closes it through the unsaved-changes guard and deletes its store
-  row (ADR-0038 §3.5), so at most one draft can exist. Drafts are never persisted across app restarts
-  or workspace switches.
+  `isNewUnsaved`. At most one memory-only draft exists at a time (main-store invariant); switching
+  tabs keeps its draft (ADR-0040 §3 decision 2). It is deleted when its tab or workspace is closed
+  (ADR-0038 §3.5 as amended by ADR-0040), never persisted across app restarts or workspace switches.
 - **.mdx handling** — `.mdx` files open, list, and preview like regular Markdown (extension shown in the
   sidebar). JSX / embedded components are **not** parsed (true MDX compilation is a deferred RFC); `.mdx` is
   currently treated as plain Markdown.
@@ -90,21 +90,31 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   split mode the rendered pane shows the same region as the editor; neither value is part of
   navigation history. An explicit jump (search hit, history replay) deliberately overrides the
   remembered viewport. Positions belonging to a closed or replaced document are discarded with it.
-- **Preview tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
-  new preview closes the previous one; editing it, double-clicking it, pinning it, or moving it makes
-  it non-preview. Rendered Markdown links open in this slot without pinning their source: an
-  unpinned source is replaced, a pinned source stays open and gains a new preview tab (ADR-0041).
-  _Avoid_: “临时标签页”, “预览标签页” (conflicts with the Markdown preview pane),
+- **Unpinned tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
+  new unpinned open closes the previous one; editing it, double-clicking it, pinning it, or moving it
+  pins it. Rendered Markdown links open in this slot without pinning their source: an
+  unpinned source is replaced, a pinned source stays open and gains a new unpinned tab (ADR-0041).
+  _Avoid_: “临时标签页”, “预览标签页” / “preview tab” (conflicts with the Markdown preview pane),
   “unlocked tab”, “temporary tab”
-- **Pinned tab / non-preview tab (固定标签页)** — any tab that is not the window's preview slot; it
-  stays open until explicitly closed or moved. `Pin / 固定` here means only “make non-preview” and
-  is unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
-- **Preview slot (预览槽位)** — the per-window identity of the current preview tab. Pinned state is
-  derived from this slot, never stored independently on each tab (ADR-0041).
+- **Pinned tab (固定标签页)** — any tab that is not the window's unpinned slot; it stays open until
+  explicitly closed or moved. `Pin / 固定` here means only “make pinned / no longer unpinned” and is
+  unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
+- **Unpinned slot (未固定槽位)** — the per-window identity of the current unpinned tab. Pinned state
+  is derived from this slot, never stored independently on each tab (ADR-0041).
 - **Tab handoff (标签页交接)** — the complete in-memory payload moved between windows on drag/drop:
   tab id, file path, draft body and title, edit state, and the moved tab's current history entry
   as the destination window's first global entry (ADR-0040/0042). A main drag-session token is
   consumed exactly once; the source drops its tab only after the destination acknowledges the handoff.
+  A handoff the destination declined (its window is closing, or the file could not be imported) stays
+  **unacknowledged**: the source keeps its tab and its draft until the session expires (5s TTL). The
+  ACK is decided when the destination's tab, history and draft are in place; a failure before that
+  rolls the partial tab back and declines, while a later cache refresh or state bump that fails is
+  logged and still acknowledged, so no duplicate survives in both windows.
+- **Explicit file (指定文件)** — a file the user named in the request that opened a workspace
+  (OS file association, File > Open File, a dropped file, Save As into another root). Only explicit
+  files become tabs; a folder or common ancestor contributes sidebar entries only, and opening a
+  workspace never picks "the first file of the new root" (ADR-0040 §3 decision 4, ADR-0041 decision 8).
+  Main reports the named files separately from the expanded directory listing (`explicitFiles`).
 - **Navigation history (导航历史)** — the in-memory, app-session-lifetime, **one global stack per window**
   of document navigations (ADR-0042; supersedes ADR-0040's per-tab stacks), with a single cursor for
   Back/Forward. Each entry is `{ path, title?, openMode?, replayRoot?, tabId?, position? }`: `path` is
@@ -193,8 +203,8 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   `EditorView`. It belongs to an **editing session**, not to a document record: switching or closing
   a document, and reloading the same document from disk, each discard the old field and create a new
   empty one. Therefore an edit made before a switch cannot be undone after switching back, even if
-  it was saved. This is a deliberate consequence of the single-active-document model, unlike VS
-  Code's per-resource edit stacks. _Avoid_: "per-document undo stack", "undo history is preserved
+  it was saved. This is a deliberate consequence of the one-active-tab-at-a-time model (ADR-0040),
+  unlike VS Code's per-resource edit stacks. _Avoid_: "per-document undo stack", "undo history is preserved
   across switches". _See also_: **Unsaved-changes guard**, **Editing session**.
 - **Editing session (编辑会话)** — one active tab at a time (ADR-0040), owning the editor's debounced
   preview refresh and the **right to write**: it remembers the text it last wrote into the view, and
@@ -340,16 +350,15 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   sidebar closed and with no document open. It is the only visible entry for file-name
   search and deliberately sits in the global toolbar, not as a resident sidebar input. _See also_:
   **Quick Open**, **Search view**, **Global toolbar**.
-- **Unsaved-changes guard (未保存守卫)** — the single store-level door every document switch must
-  pass through (`selectDocument` / `openDocumentAt`): while the current document has unsaved edits,
-  a confirmation names the document being left and offers discard / keep; "keep" cancels the switch
-  (and writes no pending match) and returns focus to the editor. Side effects such as creating a
-  document happen **after** the prompt. It exists because MarkFlow keeps one active document whose
-  unsaved buffer lives only in the editor, so a switch would otherwise destroy it — VS Code needs no
-  such prompt because it keeps a dirty working copy per editor (ADR-0023 decision 9). The guard
-  governs **switching** and, since ADR-0029 §5, leaving edit mode for read-only while dirty (a
-  confirmed discard also reloads the file from disk); unsaved text still participates in search
-  (see **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
+- **Unsaved-changes guard (未保存守卫)** — the store-level door for **closing** dirty tabs,
+  workspaces and windows (ADR-0040 §3 decision 2; ADR-0023 decision 9 as amended). Switching tabs
+  no longer prompts: each tab keeps its own body/title draft, and one aggregate confirmation lists
+  every dirty tab title with Cancel vetoing the whole close. Side effects such as deleting drafts
+  happen **after** confirmation. The guard exists because a close would otherwise destroy the
+  unsaved buffer held in the renderer registry; VS Code needs no such prompt because it keeps a
+  dirty working copy per editor. Since ADR-0029 §5, leaving edit mode for read-only while dirty also
+  confirms a discard and reloads the file from disk; unsaved text still participates in search (see
+  **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
   _See also_: **Search view**, **Global toolbar**.
 - **Search entry points (搜索入口)** — every entry must **name its own range** in its visible label or
   tooltip, because no two of them search the same thing:
@@ -465,9 +474,11 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   yes/no questions. It is a `dialog:confirm` IPC backed by `dialog.showMessageBox` (an app-modal dialog that
   returns focus to the window on close). Native `window.confirm` is **forbidden** for these prompts: it fires
   a WIN-BLUR on Windows that leaves the editor untypeable (see `docs/adr/0009-app-modal-dialogs.md`).
-- **tryCloseWorkspace (unified unsaved-close path)** — closing a single tab uses its own per-document
+- **closeWorkspaceSession (unified unsaved-close path)** — closing a single tab uses its own per-document
   prompt; closing the workspace or window uses **one aggregate prompt listing every dirty tab**
-  (ADR-0040; Cancel vetoes the whole close, no Save All). There is no application-level quit path:
+  (ADR-0040; Cancel vetoes the whole close, no Save All). Repeated close requests merge into that
+  same prompt instead of re-asking; the window-close adapter defers main's 5s watchdog on every
+  refusal and calls `allowQuit` only after the root teardown settles. There is no application-level quit path:
   closing a window prompts and closes **only that window** via the routed `app:request-quit` →
   `app:quit-pending` / `app:quit-allowed` handshake. Closing the last window quits the process on
   Windows/Linux but keeps it alive on macOS. When the OS terminates the app (macOS Dock Quit),
@@ -503,9 +514,10 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
 
 ## Printing & windows
 
-- **Main window** — a MarkFlow editor window, containing the editor, the **Preview pane**, the sidebar
-  and the toolbars, each with its own workspace, document store and history (ADR-0039). More than one
-  may be open at once (menu commands target the focused window); closing one does not quit the app
+- **Main window** — a MarkFlow editor window, containing the editor, a document tab strip (ADR-0040),
+  the **Preview pane**, the sidebar and the toolbars. It has its own workspace, document store and
+  one global navigation history stack (ADR-0040/0042). More than one may be open at once (menu
+  commands target the focused window); closing one does not quit the app
   until the last is closed. _Avoid_: "preview window" — the preview is a pane inside a Main window,
   not a separate window. The **Print host window** is a different, hidden window.
 - **Print host window** — a hidden, never-visible window that holds the rendered document for a print

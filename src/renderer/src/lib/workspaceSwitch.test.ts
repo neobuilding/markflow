@@ -4,6 +4,7 @@ import { useUIStore } from '../store/ui'
 import { useNavigationHistory } from '../store/navigationHistory'
 import { useTabsStore } from '../store/tabs'
 import { getHistory, seedHistory } from '../store/tabHistory'
+import { isWorkspaceOperationPending } from './workspaceTransaction'
 import '../i18n'
 
 // The workspace switch is a TRANSACTION owned by one service: lock check → conditional unsaved
@@ -69,6 +70,7 @@ describe('switchWorkspace', () => {
       printing: false,
       exporting: false,
       exportOpen: false,
+      saving: false,
       unsavedBuffers: {},
     })
     useNavigationHistory.getState().reset()
@@ -127,6 +129,10 @@ describe('switchWorkspace', () => {
     // document-less branches are hidden by default (ADR-0010).
     expect(api.files.resolvePaths).toHaveBeenCalledWith(['D:/other'])
     expect(api.documents.importMany).toHaveBeenCalledWith(['D:/other/alpha.md', 'D:/other/beta.md'])
+    // F16: backfill is sidebar-only. No tab and no initial history for the new root's first file.
+    expect(useTabsStore.getState().tabs).toEqual([])
+    expect(api.documents.import).not.toHaveBeenCalled()
+    expect(history()).toEqual([])
   })
 
   it('does not import the opened target twice while back-filling the new root', async () => {
@@ -461,6 +467,30 @@ describe('switchWorkspace', () => {
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
   })
 
+  it('ADR-0040: refuses the switch when a capability lock flips while the aggregate prompt is up', async () => {
+    // ADR-0040 §3.7: a lock (save / export / printing) that flips while the native prompt is up
+    // must keep every draft. The switch closes the out-of-root tabs after that prompt, so it has
+    // to re-check the lock — otherwise the edits would be discarded on top of a running save.
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'c' ? 'D:/outside/c.md' : `C:/notes/${id}.md`, id),
+    )
+    api.dialog.confirm.mockImplementationOnce(async () => {
+      useUIStore.setState({ saving: true })
+      return true
+    })
+    const tabs = useTabsStore.getState()
+    tabs.openTab('a', { tabId: 'a', title: 'a' })
+    tabs.openTab('b', { tabId: 'b', title: 'b', activate: false })
+    tabs.openTab('c', { tabId: 'c', title: 'c', activate: false })
+    useUIStore.getState().reportUnsavedBuffer('c', 'draft-c')
+
+    await expect(switchWorkspace('C:/notes', { record: false })).resolves.toBe(false)
+
+    expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+    expect(useTabsStore.getState().tabs).toHaveLength(3)
+    expect(useUIStore.getState().unsavedBuffers['c']?.content).toBe('draft-c')
+  })
+
   it('ADR-0040: a kept tab whose re-import fails is closed with its buffer', async () => {
     api.documents.get.mockImplementation(async (id: string) => doc(id, 'C:/notes/a.md', id))
     api.documents.import.mockResolvedValueOnce(null)
@@ -554,6 +584,99 @@ describe('switchWorkspace', () => {
     })
   })
 
+  it('ADR-0042: replay activates the recorded tab even when it was in the background', async () => {
+    // Both tabs survive the swap; only an EXPLICIT replay activation can move focus from b to a.
+    api.documents.get.mockImplementation(async (id: string) => doc(id, `C:/notes/${id}.md`, id))
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('a', { tabId: 'a', activate: false })
+    useTabsStore.getState().openTab('b', { tabId: 'b' })
+
+    await expect(
+      switchWorkspace('C:/notes', {
+        openMode: 'external-switch',
+        openPath: 'C:/notes/picked.md',
+        replayTabId: 'a',
+        record: false,
+      }),
+    ).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe('a')
+    expect(useUIStore.getState().activeDocumentId).toBe('new-C:/notes/picked.md')
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a', 'b'])
+    expect(paths()).toEqual([])
+  })
+
+  it('activates a surviving tab when the active out-of-root tab is removed', async () => {
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'out' ? 'D:/old/out.md' : 'C:/notes/keep.md', id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('keep', { tabId: 'keep', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['keep'])
+    expect(useTabsStore.getState().activeTabId).toBe('keep')
+    expect(useUIStore.getState().activeDocumentId).toBe('new-C:/notes/keep.md')
+  })
+
+  it('activates the RIGHT neighbour when the removed active tab sits between two kept tabs', async () => {
+    // Same fallback policy as closing a tab: right first, then left (tabList.neighbourAfterRemove).
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'out' ? 'D:/old/out.md' : `C:/notes/${id}.md`, id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('left', { tabId: 'left', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+    useTabsStore.getState().openTab('right', { tabId: 'right', activate: false })
+    useTabsStore.getState().activateTab('out')
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['left', 'right'])
+    expect(useTabsStore.getState().activeTabId).toBe('right')
+  })
+
+  it('activates the first SURVIVING neighbour when the immediate right neighbour is also removed', async () => {
+    // [left(kept), active(out), right-also(out)] — the immediate right neighbour is removed too.
+    // A stale neighbour id must never leave the tab strip with no active tab; fall through to
+    // a surviving tab (right-first among survivors, then left).
+    api.documents.get.mockImplementation(async (id: string) =>
+      doc(id, id === 'left' ? 'C:/notes/keep.md' : 'D:/old/out.md', id),
+    )
+    api.documents.import.mockImplementation(async (path: string) => ({
+      id: `new-${path}`,
+      filePath: path,
+      title: path,
+      memoryOnly: false,
+    }))
+    useTabsStore.getState().openTab('left', { tabId: 'left', activate: false })
+    useTabsStore.getState().openTab('out', { tabId: 'out' })
+    useTabsStore.getState().openTab('right-also', { tabId: 'right-also', activate: false })
+    useTabsStore.getState().activateTab('out')
+
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['left'])
+    expect(useTabsStore.getState().activeTabId).toBe('left')
+  })
+
   it('ADR-0040: a buffer without a title falls back to the tab title, then the imported title', async () => {
     api.documents.get.mockImplementation(async (id: string) => doc(id, 'C:/notes/a.md', id))
     api.documents.import.mockImplementation(async (path: string) => ({
@@ -569,15 +692,17 @@ describe('switchWorkspace', () => {
     expect(useUIStore.getState().unsavedBuffers['new-C:/notes/a.md']?.title).toBe('C:/notes/a.md')
   })
 
-  it('ADR-0040: legacy no-document target import needs no tab', async () => {
+  it('F16: an explicit targetPath opens its tab even in an empty legacy workspace', async () => {
     api.documents.import.mockImplementation(async (path: string) => doc('imported', path))
     await expect(switchWorkspace('D:/other', { openPath: 'D:/other/picked.md' })).resolves.toBe(
       true,
     )
-    expect(useTabsStore.getState().tabs).toHaveLength(0)
+    const tabs = useTabsStore.getState().tabs
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0].documentId).toBe('imported')
     expect(paths()).toEqual(['D:/other/picked.md'])
-    // ADR-0040 §3.2: no active document ⇒ no tab; the entry is recorded without a tabId.
-    expect(history()[0].tabId).toBeUndefined()
+    // The explicit target is a document navigation, so its entry must carry a real tab id.
+    expect(history()[0].tabId).toBe(tabs[0].id)
   })
 
   it('ADR-0040: target navigation with no active tab uses the default history stack', async () => {
@@ -598,5 +723,49 @@ describe('switchWorkspace', () => {
 
     await expect(switchWorkspace('C:/notes', { openMode: 'external-switch' })).resolves.toBe(true)
     expect(paths()).toEqual([])
+  })
+
+  it('F14: holds the workspace transaction across every IPC await', async () => {
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    let finishGet!: (value: Doc) => void
+    api.documents.get.mockImplementationOnce(
+      () => new Promise<Doc>((resolve) => (finishGet = resolve)),
+    )
+    const switching = switchWorkspace('C:/notes')
+    expect(isWorkspaceOperationPending()).toBe(true)
+    await vi.waitFor(() => expect(finishGet).toBeTypeOf('function'))
+    finishGet(doc('a', 'C:/notes/sub/a.md'))
+    await switching
+    expect(isWorkspaceOperationPending()).toBe(false)
+  })
+
+  it('F14: refuses a switch whose lock flips while an unrelated dialog closes', async () => {
+    useUIStore.setState({ dialogOpen: true })
+    const switching = switchWorkspace('C:/notes')
+    await Promise.resolve()
+    useUIStore.setState({ saving: true, dialogOpen: false })
+    await expect(switching).resolves.toBe(false)
+    expect(api.documents.get).not.toHaveBeenCalled()
+    useUIStore.setState({ saving: false })
+  })
+
+  it('F14: releases the transaction on Cancel, IPC failure and capability-lock refusal', async () => {
+    useUIStore.setState({ printing: true })
+    await expect(switchWorkspace('C:/notes')).resolves.toBe(false)
+    expect(isWorkspaceOperationPending()).toBe(false)
+
+    useUIStore.setState({ printing: false })
+    useTabsStore.getState().openTab('a', { tabId: 'a' })
+    useUIStore.getState().reportUnsavedBuffer('a', '# dirty', 'a.md')
+    api.dialog.confirm.mockResolvedValueOnce(false)
+    await expect(switchWorkspace('D:/outside')).resolves.toBe(false)
+    expect(isWorkspaceOperationPending()).toBe(false)
+
+    useTabsStore.getState().reset()
+    api.documents.setWorkspaceRoot.mockRejectedValueOnce(new Error('ipc down'))
+    await expect(switchWorkspace('C:/notes')).rejects.toThrow('ipc down')
+    expect(isWorkspaceOperationPending()).toBe(false)
+    api.documents.setWorkspaceRoot.mockReset()
+    api.documents.setWorkspaceRoot.mockResolvedValue(undefined)
   })
 })

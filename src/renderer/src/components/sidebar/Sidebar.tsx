@@ -85,6 +85,7 @@ import {
 import type { Document } from '../../types'
 import { relativePath } from '../../../../../shared/fileUtils'
 import { switchWorkspace } from '../../lib/workspaceSwitch'
+import { closeWorkspaceSession } from '../../lib/workspaceSession'
 import { SidebarSearch } from './SidebarSearch'
 
 // Inline folder naming : 'create' adds a subfolder under `parentPath`,
@@ -375,7 +376,6 @@ export function Sidebar(): React.ReactElement | null {
     toggleSidebar,
     selectDocument,
     setSidebarView,
-    closeWorkspace,
     setShowAllFolders,
     toggleShowAllFolders,
     markFolderCreated,
@@ -517,9 +517,10 @@ export function Sidebar(): React.ReactElement | null {
   // which left five other switch paths completely unprotected; keeping the boolean return is what
   // lets the "Rename" menu item abort when the user keeps their edits.
   const handleSelectDoc = useCallback(
-    // ADR-0041: a normal row click is a preview; double click / middle click / Enter and the
+    // ADR-0041: a normal row click is unpinned; double click / middle click / Enter and the
     // context-menu "Open" command are explicit pinned opens.
-    async (doc: Document, preview = true): Promise<boolean> => selectDocument(doc.id, { preview }),
+    async (doc: Document, unpinned = true): Promise<boolean> =>
+      selectDocument(doc.id, { unpinned }),
     [selectDocument],
   )
 
@@ -554,19 +555,12 @@ export function Sidebar(): React.ReactElement | null {
     useUIStore.getState().setFileDetailsId(doc.id)
   }, [])
 
-  // Close the workspace, asking first when there are unsaved changes. Shared by the
-  // toolbar X button and the current-folder bar's context menu
-  const confirmCloseWorkspace = useCallback(async () => {
-    if (useUIStore.getState().dirty) {
-      const ok = await confirmWithLock({
-        message: t('app.unsavedCloseWorkspace'),
-        okText: t('app.confirmDiscard'),
-        cancelText: t('app.confirmKeep'),
-      })
-      if (!ok) return
-    }
-    closeWorkspace()
-  }, [closeWorkspace, t])
+  // F15: the toolbar X and the current-folder context menu are ADAPTERS. The session core owns
+  // the full (every-tab) dirty guard, the single aggregate prompt, and the workspace transaction;
+  // this component only supplies the translator and keeps its controls disabled while locked.
+  const confirmCloseWorkspace = useCallback(() => {
+    void closeWorkspaceSession({ t })
+  }, [t])
 
   const copyText = useCallback((text: string) => {
     void window.api.clipboard.writeText(text)
@@ -1647,7 +1641,7 @@ function EmptyState({
 interface DocItemProps {
   doc: Document
   isActive: boolean
-  onSelect: (preview?: boolean) => void
+  onSelect: (unpinned?: boolean) => void
   onDelete: () => void
   onDetails: () => void
   renaming?: boolean
@@ -1999,7 +1993,7 @@ interface TreeRowProps {
   node: FileTreeNode
   depth: number
   activeId: string | null
-  onSelectDoc: (doc: Document, preview?: boolean) => void
+  onSelectDoc: (doc: Document, unpinned?: boolean) => void
   onDeleteDoc: (doc: Document) => void
   onDetailsDoc: (doc: Document) => void
   onEnterFolder?: (folder: string) => void
@@ -2547,7 +2541,7 @@ function TreeRow({
       onCancelRename={onCancelFileEdit}
       renameHint={fileNameHint}
       nameExists={nameExists}
-      onSelect={(preview) => onSelectDoc(doc, preview)}
+      onSelect={(unpinned) => onSelectDoc(doc, unpinned)}
       onDelete={() => void onDeleteDoc(doc)}
       onDetails={() => onDetailsDoc(doc)}
     />

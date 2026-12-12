@@ -3,8 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
-// ADR-0040 §8.1: every tabs:* channel must be registered through scopedHandleFor;
-// a bare ipcMain.handle on a tabs channel would resolve the wrong window context.
+// ADR-0040 §3 decision 1 (main owns no tab state) with ADR-0039's per-window isolation:
+// every tabs:* channel must be registered through scopedHandleFor; a bare ipcMain.handle
+// on a tabs channel would resolve the wrong window context.
 
 const root = join(process.cwd(), 'electron', 'main')
 

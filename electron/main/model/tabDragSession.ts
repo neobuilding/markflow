@@ -110,7 +110,7 @@ export class TabDragSessionRegistry {
 
   /**
    * Expire sessions older than the TTL. A consumed-but-unacknowledged session must not live
-   * forever: ADR-0040 §5.5.2 gives the destination 5s to seed and ACK, after which main abandons
+   * forever: ADR-0040 §3 decision 5 gives the destination 5s to seed and ACK, after which main abandons
    * it and the source keeps its tab. Within the TTL it is retained for duplicate detection.
    */
   pruneExpired(now = this.now()): number {

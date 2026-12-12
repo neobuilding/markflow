@@ -25,13 +25,25 @@ function deleteUnsavedDraft(id: string) {
   })
 }
 
-// Drop the main process's workspace root (document store cleared + watcher stopped). Best-effort
-// and fire-and-forget: closing the workspace must never be blocked by it.
+// Drop the main process's workspace root (document store cleared + watcher stopped). The IPC is
+// best-effort (errors are swallowed) but F14 keeps the promise so the close transaction can wait
+// for the main store/watcher to be torn down before allowing the window to quit.
+let rootTeardown: Promise<void> = Promise.resolve()
+
+/** Resolves when the LAST requested root teardown has settled (success or failure). */
+export function settleWorkspaceRootTeardown(): Promise<void> {
+  return rootTeardown
+}
+
 function clearWorkspaceRoot() {
   try {
-    void Promise.resolve(window.api.documents.setWorkspaceRoot(null)).catch(() => {})
+    rootTeardown = Promise.resolve(window.api.documents.setWorkspaceRoot(null)).then(
+      () => undefined,
+      () => undefined,
+    )
   } catch {
     // Nothing to tear down; the watcher is stopped on window close / process exit anyway.
+    rootTeardown = Promise.resolve()
   }
   // The mirror is local state: clear it even when the IPC is unavailable (unit tests).
   useUIStore.getState().setWorkspaceRoot(null)
@@ -151,16 +163,16 @@ interface UIState {
    * every entry point, rather than a wrapper each call site may forget.
    */
   /**
-   * @param options.preview ADR-0041: open in the window's replaceable preview slot. A rendered
-   * Markdown preview link opens preview without pinning the source tab.
+   * @param options.unpinned ADR-0041: open in the window's replaceable unpinned slot. A rendered
+   * Markdown preview link opens unpinned without pinning the source tab.
    */
-  selectDocument: (id: string, options?: { preview?: boolean }) => Promise<boolean>
+  selectDocument: (id: string, options?: { unpinned?: boolean }) => Promise<boolean>
   /** Switch and jump to a hit. Only writes `pendingMatch` once the guard has passed. */
   openDocumentAt: (
     id: string,
     start: number,
     end: number,
-    options?: { preview?: boolean },
+    options?: { unpinned?: boolean },
   ) => Promise<boolean>
 
   // The workspace root — a local mirror of the main process's authoritative value. There is no
@@ -178,8 +190,9 @@ interface UIState {
   // Close only the current file (keep the opened folder / sidebar)
   closeDocument: () => void
 
-  // Close the current file + folder → back to an empty workspace
-  closeWorkspace: () => void
+  // Close the current file + folder → back to an empty workspace. Returns false when a capability
+  // lock (print/export/save) refuses the close; callers must not report a successful close then.
+  closeWorkspace: () => boolean
 
   // Whether the current document is an unsaved new document created in-app: the
   // first Save should prompt for a path (Save As) instead of overwriting the
@@ -434,8 +447,8 @@ export const useUIStore = create<UIState>((set, get) => ({
     }
     if (existing) {
       // ADR-0041: an explicit pinned open (double click / Enter / command palette) makes a
-      // current preview permanent. ADR-0042: activating an open target is still a navigation.
-      if (options?.preview === false) tabs.pinTab(existing.id)
+      // current unpinned tab permanent. ADR-0042: activating an open target is still a navigation.
+      if (options?.unpinned === false) tabs.pinTab(existing.id)
       tabs.activateTab(existing.id)
       record(existing.id)
       return true
@@ -444,23 +457,23 @@ export const useUIStore = create<UIState>((set, get) => ({
     const current = useTabsStore.getState()
     const raced = current.tabs.find((tab) => tab.documentId === id)
     if (raced) {
-      if (options?.preview === false) current.pinTab(raced.id)
+      if (options?.unpinned === false) current.pinTab(raced.id)
       current.activateTab(raced.id)
       record(raced.id)
       return true
     }
-    // A preview open from the current preview tab reuses that tab id; the global stack survives.
+    // An unpinned open from the current unpinned tab reuses that tab id; the global stack survives.
     const reuse =
-      options?.preview === true &&
+      options?.unpinned === true &&
       !!current.activeTabId &&
-      current.previewTabId === current.activeTabId
+      current.unpinnedTabId === current.activeTabId
     let tabId: string
     if (reuse && current.activeTabId) {
       current.replaceDocument(current.activeTabId, id)
       current.updateTab(current.activeTabId, { title: doc?.title ?? '' })
       tabId = current.activeTabId
     } else {
-      tabId = current.openTab(id, { title: doc?.title ?? '', preview: options?.preview })
+      tabId = current.openTab(id, { title: doc?.title ?? '', unpinned: options?.unpinned })
     }
     record(tabId)
     return true
@@ -482,18 +495,18 @@ export const useUIStore = create<UIState>((set, get) => ({
     const existing = tabs.tabs.find((tab) => tab.documentId === id)
     let tabId: string
     if (existing) {
-      if (options?.preview === false) tabs.pinTab(existing.id)
+      if (options?.unpinned === false) tabs.pinTab(existing.id)
       tabs.activateTab(existing.id)
       tabId = existing.id
     } else {
       const reuse =
-        options?.preview === true && !!tabs.activeTabId && tabs.previewTabId === tabs.activeTabId
+        options?.unpinned === true && !!tabs.activeTabId && tabs.unpinnedTabId === tabs.activeTabId
       if (reuse && tabs.activeTabId) {
         tabs.replaceDocument(tabs.activeTabId, id)
         tabs.updateTab(tabs.activeTabId, { title: '' })
         tabId = tabs.activeTabId
       } else {
-        tabId = tabs.openTab(id, { preview: options?.preview })
+        tabId = tabs.openTab(id, { unpinned: options?.unpinned })
       }
     }
     // ADR-0042: the hit's range is part of the navigation entry, so Back returns to it too.
@@ -575,11 +588,19 @@ export const useUIStore = create<UIState>((set, get) => ({
   },
 
   closeWorkspace: () => {
-    if (selectFileLocked(get())) return
-    const id = get().activeDocumentId
-    if (id && get().isNewUnsaved) {
-      void deleteUnsavedDraft(id)
-    }
+    if (selectFileLocked(get())) return false
+    // ADR-0040: a memory-only draft may live in a BACKGROUND tab while the active document is
+    // file-backed. Delete every such store row, otherwise the at-most-one-draft rule stays latched.
+    // The global flag also covers the legacy no-tab renderer (direct setter / older callers).
+    const draftIds = new Set(
+      useTabsStore
+        .getState()
+        .tabs.filter((tab) => tab.isNewUnsaved)
+        .map((tab) => tab.documentId),
+    )
+    const activeId = get().activeDocumentId
+    if (get().isNewUnsaved && activeId) draftIds.add(activeId)
+    for (const id of draftIds) void deleteUnsavedDraft(id)
     // ADR-0040: closing the workspace discards every tab's draft, not just the active one.
     for (const bufferId of Object.keys(get().unsavedBuffers)) get().clearUnsavedBuffer(bufferId)
     useTabsStore.getState().reset()
@@ -604,6 +625,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       sidebarView: 'files',
       ...initialSearch,
     }))
+    return true
   },
 
   viewMode: 'split',
@@ -658,7 +680,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   unsavedBuffers: {},
   documentStateRevision: 0,
   reportUnsavedBuffer: (id, content, title) => {
-    // ADR-0041: the first dirty transition makes a preview permanent. Pinning by DOCUMENT id
+    // ADR-0041: the first dirty transition makes an unpinned tab permanent. Pinning by DOCUMENT id
     // covers both the active editor and background reports made while the user switches tabs.
     useTabsStore.getState().pinTabByDocumentId(id)
     set((s) => {
@@ -708,7 +730,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   dirty: false,
   setDirty: (dirty) => {
     // ADR-0041: any dirty transition — including paths that only flip the flag — pins the active
-    // preview. `reportUnsavedBuffer` additionally covers background documents by document id.
+    // unpinned. `reportUnsavedBuffer` additionally covers background documents by document id.
     if (dirty) {
       const id = get().activeDocumentId
       if (id) useTabsStore.getState().pinTabByDocumentId(id)

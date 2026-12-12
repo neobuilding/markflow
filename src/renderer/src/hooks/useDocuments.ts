@@ -6,9 +6,10 @@ import { isDirInFolder } from '../../../../shared/fileUtils'
 import { t } from '../i18n/translate'
 import { useUIStore, confirmWithLock } from '../store/ui'
 import { useTabsStore } from '../store/tabs'
-import { pushTabHistory } from '../store/tabHistory'
 import { DOCS_KEY, queryClient } from '../lib/queryClient'
 import { isMemoryOnly } from '../lib/sidebarDrafts'
+import { runWorkspaceOperation } from '../lib/workspaceTransaction'
+import { openWorkspaceCore, waitForDialogIdle } from '../lib/workspaceSession'
 
 export function useDocuments(folderPath?: string) {
   return useQuery({
@@ -139,13 +140,10 @@ export function createDraft(): Promise<void> {
   inFlight = (async () => {
     try {
       if (await hasMemoryOnlyDraft()) return
-      if (!(await useUIStore.getState().guardUnsavedSwitch())) return
       const doc = await window.api.documents.create({ title: 'Untitled', memoryOnly: true })
       const ui = useUIStore.getState()
-      // Same transaction as `selectDocument`: once the guard has thrown the outgoing document's
-      // edits away, its unsaved buffer has to go too — otherwise search & replace keeps matching
-      // text the user explicitly discarded.
-      if (ui.dirty) ui.clearUnsavedBuffer(ui.activeDocumentId ?? '')
+      // ADR-0040 T4: creating a draft opens a NEW tab. Like every tab switch, it keeps the
+      // outgoing tab's draft (body + title); discarding belongs to close/close-workspace only.
       const tabId = useTabsStore.getState().openTab(doc.id, {
         title: doc.title,
         editable: true,
@@ -288,83 +286,69 @@ export function useImportDocuments() {
 // ever open — the store used to accumulate folders (F20) and the watcher used to keep only the
 // first one (F21).
 //
-// 1) the main process expands folders into a Markdown file list
-// 2) converge the opened directories into ONE root (refusing unrelated ones, D15)
-// 3) set that root (which clears the old workspace), then import the files under it
-// 4) activate the first document, leaving edit mode alone (see the note below)
+// This hook is an ADAPTER: it resolves paths and asks the user about ambiguous inputs, then hands
+// the actual replacement to `openWorkspaceCore`. The ENTIRE mutation — including parameter
+// preparation and its native prompts — runs inside one workspace transaction (N9), so two opens
+// cannot interleave. F16: a directory open imports files into the sidebar only; the files the user
+// NAMED become tabs (ADR-0041 decision 8).
 export function useOpenPaths() {
   const importMut = useImportDocuments()
   return useMutation({
-    mutationFn: async (paths: string[]) => {
-      if (!paths || paths.length === 0) return null
-      const { directories, markdownFiles } = await window.api.files.resolvePaths(paths)
-      if (markdownFiles.length === 0) return null
+    mutationFn: async (paths: string[]) =>
+      runWorkspaceOperation(async () => {
+        await waitForDialogIdle()
+        if (!paths || paths.length === 0) return null
+        const resolved = await window.api.files.resolvePaths(paths)
+        const { directories, markdownFiles } = resolved
+        if (markdownFiles.length === 0) return null
 
-      const resolution = resolveWorkspaceRoot(directories, markdownFiles[0])
-      if (!resolution.ok) {
-        // Refuse rather than silently adopting one of them: the user gets the list so they can
-        // open them one at a time. Nothing is imported and the current workspace is untouched.
-        // `markdownFiles` is non-empty here, so the only failure reason is `multiple-roots`.
-        /* v8 ignore next */
-        if (resolution.reason === 'multiple-roots') {
+        const resolution = resolveWorkspaceRoot(directories, markdownFiles[0])
+        if (!resolution.ok) {
+          // Refuse rather than silently adopting one of them: the user gets the list so they can
+          // open them one at a time. Nothing is imported and the current workspace is untouched.
+          // `markdownFiles` is non-empty here, so the only failure reason is `multiple-roots`.
+          /* v8 ignore next */
+          if (resolution.reason === 'multiple-roots') {
+            await confirmWithLock({
+              message: t('app.multipleRootsRefused'),
+              detail: resolution.candidates.join('\n'),
+              okText: t('app.ok'),
+            })
+          }
+          return null
+        }
+        const root = resolution.root
+
+        // Several dropped directories converged on one ancestor: adopting it REPLACES the
+        // workspace (the old store is cleared), so name the new root instead of switching
+        // silently (D15 — the refusal sibling of this case already lists its candidates).
+        if (resolution.note === 'common-ancestor') {
           await confirmWithLock({
-            message: t('app.multipleRootsRefused'),
-            detail: resolution.candidates.join('\n'),
+            message: t('app.commonAncestorRoot', { root }),
             okText: t('app.ok'),
           })
         }
-        return null
-      }
-      const root = resolution.root
 
-      // Several dropped directories converged on one ancestor: adopting it REPLACES the workspace
-      // (the old store is cleared), so name the new root instead of switching silently (D15 — the
-      // refusal sibling of this case already lists its candidates).
-      if (resolution.note === 'common-ancestor') {
-        await confirmWithLock({
-          message: t('app.commonAncestorRoot', { root }),
-          okText: t('app.ok'),
+        // D20: a document outside the root has no relative path, which would make scope matching
+        // and the replace pipeline meaningless for it. Order matters: setting the root clears the
+        // store, so the import must come after it.
+        const files = markdownFiles.filter((f) => isDirInFolder(f, root))
+        // The files the user NAMED — not the first file of the new root. The main handler expands a
+        // named file into its whole directory for the sidebar, so only this list distinguishes
+        // "open this file" from "open this folder" (ADR-0041 decision 8). D20 still applies: a
+        // named file outside the resolved root is not importable, so it is dropped here and the
+        // open core turns it into no tab at all (never a phantom one). The handler always returns
+        // the field; the fallback only keeps a stale test double from throwing.
+        const explicitFiles = (resolved.explicitFiles ?? []).filter((f) => isDirInFolder(f, root))
+        const opened = await openWorkspaceCore({
+          root,
+          files,
+          explicitFiles,
+          importFiles: (files) => importMut.mutateAsync(files),
+          t,
         })
-      }
-
-      // Opening is a workspace switch: unsaved edits live only in the editor buffer and would be
-      // lost, so ask first (ADR-0023 — never discard silently).
-      const ui0 = useUIStore.getState()
-      if (ui0.dirty) {
-        const discard = await confirmWithLock({
-          message: t('app.unsavedOpenWorkspace', { title: ui0.activeDocumentTitle ?? '' }),
-          okText: t('app.confirmDiscard'),
-          cancelText: t('app.confirmKeep'),
-        })
-        if (!discard) return null
-      }
-
-      // Order matters: setting the root clears the store, so the import must come after it. The
-      // watcher starts with ignoreInitial, so already-imported files are not re-reported.
-      await window.api.documents.setWorkspaceRoot(root)
-      // D20: a document outside the root has no relative path, which would make scope matching and
-      // the replace pipeline meaningless for it.
-      const files = markdownFiles.filter((f) => isDirInFolder(f, root))
-      const imported = await importMut.mutateAsync(files)
-      if (imported.length === 0) return null
-
-      const ui = useUIStore.getState()
-      ui.setWorkspaceRoot(root)
-      // ADR-0040: opening a workspace replaces the tab set. Only the first imported document
-      // becomes an editor tab; the rest remain listed in the sidebar. Opening every Markdown file
-      // here would flood the tab bar and was a regression from the single-document workflow.
-      const tabStore = useTabsStore
-      tabStore.getState().reset()
-      const firstTabId = tabStore
-        .getState()
-        .openTab(imported[0].id, { title: imported[0].title, preview: true })
-      // ADR-0042: the first document is a navigation too. Without this entry Back/Forward has no
-      // source to return to, and later replayed entries carry a stale or missing tab id.
-      pushTabHistory(firstTabId, imported[0].filePath, { title: imported[0].title })
-      ui.setDirty(false) // opening/importing files clears any stale dirty flag
-      ui.bumpDocumentState()
-      return { folder: root, documentId: imported[0].id, note: resolution.note }
-    },
+        return opened ? { folder: opened.folder, note: resolution.note } : null
+      }),
   })
 }
 

@@ -19,10 +19,10 @@ export const appApi = {
   // prompt) as part of THIS window's close; renderer calls allowQuit() once it's safe
   // to let that window close.
   allowQuit: () => ipcRenderer.send('app:quit-allowed'),
-  // Sent synchronously from tryCloseWorkspace() right before opening the unsaved-changes
-  // confirm box. Tells the main process to disarm THIS window's 5s "renderer is dead"
-  // safety net so the user has unlimited time to decide — otherwise the net would
-  // force-close the window and silently discard the user's edits while the confirm box
-  // is still open.
+  // Sent by closeWorkspaceSession() as soon as a close request is accepted, and again on every
+  // refusal. Tells the main process to disarm THIS window's 5s "renderer is dead" safety net so
+  // the user has unlimited time to decide, including while the close waits behind another
+  // workspace operation — otherwise the net would force-close the window and silently discard
+  // the user's edits while the confirm box is still pending.
   notifyQuitPending: () => ipcRenderer.send('app:quit-pending'),
 }

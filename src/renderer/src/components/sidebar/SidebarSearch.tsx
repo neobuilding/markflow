@@ -152,9 +152,9 @@ export function SidebarSearch(): React.ReactElement {
       const item = navItems[selectedIndex]
       if (!item) return
       if (item.start !== undefined && item.end !== undefined) {
-        void openDocumentAt(item.id, item.start, item.end, { preview: false })
+        void openDocumentAt(item.id, item.start, item.end, { unpinned: false })
       } else {
-        void selectDocument(item.id, { preview: false })
+        void selectDocument(item.id, { unpinned: false })
       }
     }
   }
@@ -601,9 +601,9 @@ export function SidebarSearch(): React.ReactElement {
             results={results}
             selectedIndex={selectedIndex}
             onSelectIndex={setSelectedIndex}
-            onSelect={(id) => void selectDocument(id, { preview: true })}
+            onSelect={(id) => void selectDocument(id, { unpinned: true })}
             onSelectMatch={(id, start, end) =>
-              void openDocumentAt(id, start, end, { preview: true })
+              void openDocumentAt(id, start, end, { unpinned: true })
             }
             onShowDetails={setFileDetailsId}
           />

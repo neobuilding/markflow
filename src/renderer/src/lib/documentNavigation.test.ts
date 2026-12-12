@@ -65,21 +65,35 @@ describe('documentNavigation', () => {
     expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
   })
 
-  it('ADR-0041/0042: a rendered Markdown link reuses the current preview tab and records the navigation', async () => {
+  it('keeps the unsaved marker when navigating to the same document with a draft', async () => {
+    api.documents.list.mockResolvedValue([doc('same', 'C:/notes/same.md')])
+    const tabId = useTabsStore.getState().openTab('same', { title: 'same.md' })
+    useTabsStore.getState().activateTab(tabId)
+    useUIStore.getState().reportUnsavedBuffer('same', '# unsaved', 'same.md')
+    useUIStore.getState().setDirty(true)
+
+    await expect(navigateToPath('C:/notes/same.md')).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe(tabId)
+    expect(useUIStore.getState().unsavedBuffers.same?.content).toBe('# unsaved')
+    expect(useUIStore.getState().dirty).toBe(true)
+  })
+
+  it('ADR-0041/0042: a rendered Markdown link reuses the current unpinned tab and records the navigation', async () => {
     const source = useTabsStore.getState().openTab('doc-source', {
       title: 'source.md',
       tabId: 'source',
-      preview: true,
+      unpinned: true,
     })
     api.documents.get.mockImplementation(async (id: string) =>
       doc(id, id === 'doc-source' ? 'C:/notes/source.md' : 'C:/notes/a.md'),
     )
     api.documents.list.mockResolvedValue([doc('existing', 'C:/notes/a.md')])
-    await expect(navigateToPath('C:/notes/a.md', { preview: true })).resolves.toBe(true)
+    await expect(navigateToPath('C:/notes/a.md', { unpinned: true })).resolves.toBe(true)
     const state = useTabsStore.getState()
     expect(state.tabs).toHaveLength(1)
     expect(state.tabs[0].documentId).toBe('existing')
-    expect(state.previewTabId).toBe(source)
+    expect(state.unpinnedTabId).toBe(source)
     expect(useUIStore.getState().activeDocumentId).toBe('existing')
     const history = useNavigationHistory.getState()
     expect(history.entryAt(history.cursor)).toMatchObject({
@@ -88,30 +102,30 @@ describe('documentNavigation', () => {
     })
   })
 
-  it('ADR-0041: a link from a pinned source opens a new preview tab', async () => {
+  it('ADR-0041: a link from a pinned source opens a new unpinned tab', async () => {
     useTabsStore.getState().openTab('doc-source', { title: 'source.md', tabId: 'source' })
     api.documents.list.mockResolvedValue([doc('existing', 'C:/notes/a.md')])
-    await expect(navigateToPath('C:/notes/a.md', { preview: true })).resolves.toBe(true)
+    await expect(navigateToPath('C:/notes/a.md', { unpinned: true })).resolves.toBe(true)
     const state = useTabsStore.getState()
     expect(state.tabs).toHaveLength(2)
-    expect(state.previewTabId).toBe(state.tabs[1].id)
-    expect(state.activeTabId).toBe(state.previewTabId)
+    expect(state.unpinnedTabId).toBe(state.tabs[1].id)
+    expect(state.activeTabId).toBe(state.unpinnedTabId)
     expect(useUIStore.getState().activeDocumentId).toBe('existing')
   })
 
-  it('ADR-0041: preview navigation activates an already-pinned target without moving the slot', async () => {
-    const preview = useTabsStore.getState().openTab('doc-source', {
+  it('ADR-0041: unpinned navigation activates an already-pinned target without moving the slot', async () => {
+    const unpinned = useTabsStore.getState().openTab('doc-source', {
       title: 'source.md',
       tabId: 'source',
-      preview: true,
+      unpinned: true,
     })
     const pinned = useTabsStore
       .getState()
       .openTab('doc-target', { title: 'target.md', tabId: 'target' })
     api.documents.list.mockResolvedValue([doc('doc-target', 'C:/notes/a.md')])
-    await expect(navigateToPath('C:/notes/a.md', { preview: true })).resolves.toBe(true)
+    await expect(navigateToPath('C:/notes/a.md', { unpinned: true })).resolves.toBe(true)
     expect(useTabsStore.getState().activeTabId).toBe(pinned)
-    expect(useTabsStore.getState().previewTabId).toBe(preview)
+    expect(useTabsStore.getState().unpinnedTabId).toBe(unpinned)
   })
 
   it('refuses a file outside the workspace (routed elsewhere by the caller)', async () => {
@@ -316,10 +330,12 @@ describe('documentNavigation', () => {
       doc('current-doc', 'C:/notes/current.md'),
       doc('source-doc', 'C:/notes/source.md'),
     ])
-    const tab = useTabsStore.getState().openTab('current-doc', { tabId: 'preview', preview: true })
+    const tab = useTabsStore
+      .getState()
+      .openTab('current-doc', { tabId: 'unpinned', unpinned: true })
     seedHistory(
-      'preview',
-      [{ path: 'C:/notes/source.md' }, { path: 'C:/notes/current.md', tabId: 'preview' }],
+      'unpinned',
+      [{ path: 'C:/notes/source.md' }, { path: 'C:/notes/current.md', tabId: 'unpinned' }],
       1,
     )
     await expect(moveNavigationHistory(-1)).resolves.toBe(true)
@@ -375,6 +391,26 @@ describe('documentNavigation', () => {
 
     expect(useUIStore.getState().pendingMatch).toEqual({ id: 'existing', start: 3, end: 7 })
     expect(useUIStore.getState().pendingScrollTop).toBeNull()
+    expect(useTabsStore.getState().activeTabId).toBe('tab-a')
+  })
+
+  it('ADR-0042: Back from an already-open target returns to the source tab', async () => {
+    api.documents.list.mockResolvedValue([doc('a', 'C:/notes/a.md'), doc('b', 'C:/notes/b.md')])
+    useTabsStore.getState().openTab('a', { tabId: 'tab-a' })
+    useTabsStore.getState().openTab('b', { tabId: 'tab-b' })
+    seedHistory(
+      'tab-b',
+      [
+        { path: 'C:/notes/a.md', tabId: 'tab-a' },
+        { path: 'C:/notes/b.md', tabId: 'tab-b' },
+      ],
+      1,
+    )
+
+    await expect(moveNavigationHistory(-1)).resolves.toBe(true)
+
+    expect(useTabsStore.getState().activeTabId).toBe('tab-a')
+    expect(useUIStore.getState().activeDocumentId).toBe('a')
   })
 
   it('replays an external-keep entry in place, without switching the workspace', async () => {

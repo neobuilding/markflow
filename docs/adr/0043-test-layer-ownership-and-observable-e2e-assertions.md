@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Decided:** 2026-11-25
-- **Related:** ADR-0033, ADR-0034, ADR-0035, ADR-0036, ADR-0040 §4.2, ADR-0041, ADR-0042.
+- **Related:** ADR-0033, ADR-0034, ADR-0035, ADR-0036, ADR-0040 §4, ADR-0041, ADR-0042.
 - **Note:** gitignored planning documents are intentionally not cited here.
 
 ## Context
@@ -26,7 +26,7 @@ The same audit found documentation drift: ADR-0004 and CONTRIBUTING described th
 - **Assertion boundary exception** — an e2e assertion whose target is not DOM because the target itself is a system boundary, or a narrowly approved interface for which a normal DOM assertion cannot express the claim. It is a category **plus** a per-finding approval, never a file-wide exemption.
 - **ACT exception** — an internal hook, bridge call or native API that triggers the behaviour because no real UI path exists, or because the call itself is the boundary. Marked in-line by category.
 - **arrange hook marker** — an internal hook used only to prepare a deterministic fixture. It is not a boundary exception, requires no five-field record and must never be the value an `expect` reads.
-- **Business combination matrix** — semantic requirement dimensions only (`pinned/preview`, `clean/dirty`, `Cancel/Discard`, …). Viewport/OS/language are named environments, not matrix dimensions.
+- **Business combination matrix** — semantic requirement dimensions only (`pinned/unpinned`, `clean/dirty`, `Cancel/Discard`, …). Viewport/OS/language are named environments, not matrix dimensions.
 
 The authoritative definitions of these terms live in `docs/agents/testing.md`; the list above summarises the glossary for this decision.
 
@@ -51,15 +51,15 @@ A category alone never permits an assertion. Each approval in `APPROVED_FINDINGS
 
 `// e2e-act-exception: <CATEGORY>: <reason>` sits on the line immediately above the first line of the statement containing the call. Multi-line calls are marked once at the statement start; multiple calls are marked individually. A test-level comment is never accepted.
 
-| Category id               | Allowed trigger                                                      | Why it is a boundary                                                            | Required low-level lock                                          |
-| ------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `native-menu-api`         | `Menu.getApplicationMenu()?.getMenuItemById(…).click()`; `menu.set*` | Playwright cannot click an OS menu or drive renderer-side menu state sync       | Menu registration/accelerator/state unit tests                   |
-| `native-dialog-response`  | confirm-spy auto-answer; `BrowserWindow.close()` / `win.close()`     | OS dialog buttons and the close handler are not DOM-drivable                    | Close/decision unit test plus a visible-result e2e               |
-| `os-file-open-event`      | `webContents.send('app:open-paths', paths)`                          | Playwright cannot drive the OS file-open dialog/event                           | open-paths IPC handler unit test plus a visible-result e2e       |
-| `system-clipboard`        | `clipboard.writeImage` / `writeSvg` to the real clipboard            | System clipboard boundary                                                       | Preload contract unit test plus a real read-back assertion       |
-| `native-print-dialog`     | `setPrinting`; `export.print()` stub                                 | No UI switch drives the print transaction                                       | Export/print state-machine unit test                             |
-| `cross-window-html5-drag` | `beginDrag()` + `moveToWindow()`                                     | ADR-0040 §4.2: Playwright cannot reliably drive native cross-window HTML5 drags | Component pointer-timing test plus real cross-window IPC/ACK e2e |
-| `process-quit`            | `app.quit()`                                                         | Process-exit boundary                                                           | Lifecycle unit test                                              |
+| Category id               | Allowed trigger                                                      | Why it is a boundary                                                          | Required low-level lock                                          |
+| ------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `native-menu-api`         | `Menu.getApplicationMenu()?.getMenuItemById(…).click()`; `menu.set*` | Playwright cannot click an OS menu or drive renderer-side menu state sync     | Menu registration/accelerator/state unit tests                   |
+| `native-dialog-response`  | confirm-spy auto-answer; `BrowserWindow.close()` / `win.close()`     | OS dialog buttons and the close handler are not DOM-drivable                  | Close/decision unit test plus a visible-result e2e               |
+| `os-file-open-event`      | `webContents.send('app:open-paths', paths)`                          | Playwright cannot drive the OS file-open dialog/event                         | open-paths IPC handler unit test plus a visible-result e2e       |
+| `system-clipboard`        | `clipboard.writeImage` / `writeSvg` to the real clipboard            | System clipboard boundary                                                     | Preload contract unit test plus a real read-back assertion       |
+| `native-print-dialog`     | `setPrinting`; `export.print()` stub                                 | No UI switch drives the print transaction                                     | Export/print state-machine unit test                             |
+| `cross-window-html5-drag` | `beginDrag()` + `moveToWindow()`                                     | ADR-0040 §4: Playwright cannot reliably drive native cross-window HTML5 drags | Component pointer-timing test plus real cross-window IPC/ACK e2e |
+| `process-quit`            | `app.quit()`                                                         | Process-exit boundary                                                         | Lifecycle unit test                                              |
 
 Arrange-only calls use `// e2e-arrange-hook: <reason>` instead. They are not boundary exceptions and do not enter any `expect`. The marker is load-bearing for both guards: the ACT guard accepts the call as arrange, and the assertion scanner drops the marked statement from the value transit, so an arranging helper that touches the store or the bridge cannot turn every assertion that passes through it into an implementation-shaped assertion.
 

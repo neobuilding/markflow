@@ -267,6 +267,9 @@ test.describe('preload bridge contract (api/* split)', () => {
       expect.objectContaining({
         directories: expect.any(Array),
         markdownFiles: expect.any(Array),
+        // The Markdown files the user NAMED, as opposed to the siblings the handler expands for
+        // the sidebar (ADR-0041 decision 8). The renderer opens tabs from this list only.
+        explicitFiles: expect.any(Array),
       }),
     )
   })
