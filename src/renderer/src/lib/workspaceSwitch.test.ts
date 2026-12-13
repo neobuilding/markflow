@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { QueryObserver } from '@tanstack/react-query'
 import { switchWorkspace } from './workspaceSwitch'
 import { useUIStore } from '../store/ui'
 import { useNavigationHistory } from '../store/navigationHistory'
 import { useTabsStore } from '../store/tabs'
 import { getHistory, seedHistory } from '../store/tabHistory'
 import { isWorkspaceOperationPending } from './workspaceTransaction'
+import { DOCS_KEY, queryClient } from './queryClient'
 import '../i18n'
 
 // The workspace switch is a TRANSACTION owned by one service: lock check → conditional unsaved
@@ -32,6 +34,8 @@ const api = {
       doc('imported', path, path.split('/').pop() ?? 'a'),
     ),
     importMany: vi.fn(async (_paths: string[]): Promise<Doc[]> => []),
+    list: vi.fn(async (_root?: string): Promise<Doc[]> => []),
+    listFolders: vi.fn(async (_root: string): Promise<string[]> => []),
     delete: vi.fn(async () => undefined),
   },
   files: {
@@ -75,6 +79,13 @@ describe('switchWorkspace', () => {
     })
     useNavigationHistory.getState().reset()
     useTabsStore.getState().reset()
+    // Cache data is module-global; clearing per test keeps one case's seeded sidebar from
+    // satisfying another case's prefetch assertion. Query defaults are NOT cleared by this call,
+    // so every freeze must still be paired with restore() in the code under test.
+    queryClient.clear()
+    // Cache data is module-global; clearing per test keeps one case's seeded sidebar from
+    // satisfying another case's prefetch assertion. Query defaults are NOT cleared by this call,
+    // so every freeze must still be paired with restore() in the code under test.
     // mockReset (not just clearAllMocks) so a queued one-shot value from a previous case cannot
     // leak into this one.
     api.documents.get.mockReset()
@@ -85,6 +96,10 @@ describe('switchWorkspace', () => {
     )
     api.documents.importMany.mockReset()
     api.documents.importMany.mockImplementation(async () => [])
+    api.documents.list.mockReset()
+    api.documents.list.mockImplementation(async () => [])
+    api.documents.listFolders.mockReset()
+    api.documents.listFolders.mockImplementation(async () => [])
     api.files.resolvePaths.mockReset()
     api.files.resolvePaths.mockImplementation(async () => ({ directories: [], markdownFiles: [] }))
     api.dialog.confirm.mockReset()
@@ -133,6 +148,163 @@ describe('switchWorkspace', () => {
     expect(useTabsStore.getState().tabs).toEqual([])
     expect(api.documents.import).not.toHaveBeenCalled()
     expect(history()).toEqual([])
+  })
+
+  it('keeps the previous root on screen until the switch finishes importing', async () => {
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+    let finishResolvePaths!: (value: { directories: string[]; markdownFiles: string[] }) => void
+    api.files.resolvePaths.mockImplementationOnce(
+      () =>
+        new Promise<{ directories: string[]; markdownFiles: string[] }>((resolve) => {
+          finishResolvePaths = resolve
+        }),
+    )
+
+    const switching = switchWorkspace('D:/other')
+    try {
+      await vi.waitFor(() => expect(api.files.resolvePaths).toHaveBeenCalled())
+      expect(api.documents.setWorkspaceRoot).toHaveBeenCalledWith('D:/other')
+      // The main root must move first (import prerequisite), but the renderer root must stay on
+      // the old workspace until the replacement content is ready: mirroring it early makes the
+      // sidebar render the new root's empty state for a frame.
+      expect(useUIStore.getState().workspaceRoot).toBe('C:/notes/sub')
+    } finally {
+      // Always drain the gated operation: an abandoned promise would hold the global
+      // workspace transaction queue and poison every later case.
+      finishResolvePaths({ directories: ['D:/other'], markdownFiles: ['D:/other/alpha.md'] })
+      await expect(switching).resolves.toBe(true)
+    }
+    expect(useUIStore.getState().workspaceRoot).toBe('D:/other')
+  })
+
+  it('seeds the new root sidebar queries before mirroring the UI root', async () => {
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+    const rootWhenListed: Array<string | null> = []
+    const listed = doc('alpha', 'D:/seeded/alpha.md')
+    api.documents.list.mockImplementation(async () => {
+      rootWhenListed.push(useUIStore.getState().workspaceRoot)
+      return [listed]
+    })
+    api.documents.listFolders.mockResolvedValueOnce(['D:/seeded'])
+
+    await expect(switchWorkspace('D:/seeded')).resolves.toBe(true)
+
+    // A new query key without cached data renders the sidebar's "Loading" branch for a frame.
+    // The seed must land while the old root is still on screen, then the mirror can be atomic.
+    expect(rootWhenListed).toEqual(['C:/notes/sub'])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'list', 'D:/seeded'])).toEqual([listed])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'dirs', 'D:/seeded'])).toEqual(['D:/seeded'])
+    expect(useUIStore.getState().workspaceRoot).toBe('D:/seeded')
+  })
+
+  it('does not refetch the outgoing root sidebar query after the swap', async () => {
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+    const oldKey = [...DOCS_KEY, 'list', 'C:/notes/sub']
+    const oldDocs = [doc('a', 'C:/notes/sub/a.md')]
+    queryClient.setQueryData(oldKey, oldDocs)
+    api.documents.list.mockImplementation(async () => [])
+    // React Query only refetches ACTIVE queries on invalidateQueries. Subscribe an observer
+    // for the outgoing key so the unit seam exercises the same mechanism as the Sidebar.
+    const observer = new QueryObserver(queryClient, {
+      queryKey: oldKey,
+      queryFn: () => window.api.documents.list('C:/notes/sub'),
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await expect(switchWorkspace('D:/other')).resolves.toBe(true)
+
+      // Main's store now holds the new root, so a refetch of the still-mounted old key would
+      // return [] and render the empty state for one frame before the mirror commits.
+      expect(api.documents.list).not.toHaveBeenCalledWith('C:/notes/sub')
+      expect(queryClient.getQueryData(oldKey)).toEqual(oldDocs)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the previous root on screen until a multi-tab switch finishes importing', async () => {
+    useTabsStore.getState().openTab('a', { tabId: 'keep-tab', title: 'a.md' })
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+    let finishResolvePaths!: (value: { directories: string[]; markdownFiles: string[] }) => void
+    api.files.resolvePaths.mockImplementationOnce(
+      () =>
+        new Promise<{ directories: string[]; markdownFiles: string[] }>((resolve) => {
+          finishResolvePaths = resolve
+        }),
+    )
+
+    const switching = switchWorkspace('D:/other')
+    try {
+      await vi.waitFor(() => expect(api.files.resolvePaths).toHaveBeenCalled())
+      expect(api.documents.setWorkspaceRoot).toHaveBeenCalledWith('D:/other')
+      // The multi-tab branch must follow the same deferred mirror as the legacy branch.
+      expect(useUIStore.getState().workspaceRoot).toBe('C:/notes/sub')
+    } finally {
+      finishResolvePaths({ directories: ['D:/other'], markdownFiles: [] })
+      await expect(switching).resolves.toBe(true)
+    }
+    expect(useUIStore.getState().workspaceRoot).toBe('D:/other')
+  })
+
+  it('restores the outgoing root mount refetch after a multi-tab switch mirrors the new root', async () => {
+    useTabsStore.getState().openTab('a', { tabId: 'keep-tab', title: 'a.md' })
+    const oldKey = [...DOCS_KEY, 'list', 'C:/notes/sub']
+    queryClient.setQueryData(oldKey, [doc('a', 'C:/notes/sub/a.md')])
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+
+    await expect(switchWorkspace('D:/other')).resolves.toBe(true)
+
+    const queryFn = vi.fn(async () => [])
+    const observer = new QueryObserver(queryClient, { queryKey: oldKey, queryFn, staleTime: 0 })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalled())
+    } finally {
+      unsubscribe()
+      queryClient.setQueryDefaults(oldKey, {})
+    }
+  })
+
+  it('does not freeze the outgoing root when the unsaved switch prompt is cancelled', async () => {
+    const oldKey = [...DOCS_KEY, 'list', 'C:/notes/sub']
+    queryClient.setQueryData(oldKey, [doc('a', 'C:/notes/sub/a.md')])
+    useUIStore.setState({
+      activeDocumentId: 'a',
+      workspaceRoot: 'C:/notes/sub',
+      dirty: true,
+      activeDocumentTitle: 'a.md',
+    })
+    api.dialog.confirm.mockResolvedValueOnce(false)
+
+    await expect(switchWorkspace('D:/other')).resolves.toBe(false)
+
+    const queryFn = vi.fn(async () => [])
+    const observer = new QueryObserver(queryClient, { queryKey: oldKey, queryFn, staleTime: 0 })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalled())
+    } finally {
+      unsubscribe()
+      queryClient.setQueryDefaults(oldKey, {})
+    }
+  })
+
+  it('seeds the new root sidebar queries before mirroring the UI root with tabs open', async () => {
+    useTabsStore.getState().openTab('a', { tabId: 'keep-tab', title: 'a.md' })
+    useUIStore.setState({ activeDocumentId: 'a', workspaceRoot: 'C:/notes/sub' })
+    const rootWhenListed: Array<string | null> = []
+    const listed = doc('beta', 'D:/seeded/beta.md')
+    api.documents.list.mockImplementation(async () => {
+      rootWhenListed.push(useUIStore.getState().workspaceRoot)
+      return [listed]
+    })
+    api.documents.listFolders.mockResolvedValueOnce(['D:/seeded'])
+
+    await expect(switchWorkspace('D:/seeded')).resolves.toBe(true)
+
+    expect(rootWhenListed).toEqual(['C:/notes/sub'])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'list', 'D:/seeded'])).toEqual([listed])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'dirs', 'D:/seeded'])).toEqual(['D:/seeded'])
   })
 
   it('does not import the opened target twice while back-filling the new root', async () => {

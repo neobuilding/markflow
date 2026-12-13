@@ -1,4 +1,8 @@
-import { queryClient, DOCS_KEY } from './queryClient'
+import {
+  freezeWorkspaceRootQueries,
+  invalidateWorkspaceQueries,
+  prefetchWorkspaceRoot,
+} from './queryClient'
 import { arePathsSame, isDirInFolder, isInFolder } from '../../../../shared/fileUtils'
 import { pathCaseSensitive } from './utils'
 import { isMemoryOnly } from './sidebarDrafts'
@@ -14,7 +18,7 @@ import { t } from '../i18n'
 import { showCloseAllTabsDialog } from './closeTabDialog'
 import { neighbourAfterRemove } from './tabList'
 import { runWorkspaceOperation } from './workspaceTransaction'
-import { applyWorkspaceRoot, waitForDialogIdle } from './workspaceSession'
+import { setMainWorkspaceRoot, waitForDialogIdle } from './workspaceSession'
 
 export interface SwitchWorkspaceOptions {
   /** How the resulting navigation was opened; replayed verbatim by Back/Forward. */
@@ -79,6 +83,16 @@ async function switchWorkspaceBody(
 ): Promise<boolean> {
   const tabs = useTabsStore.getState().tabs
   const activeId = useUIStore.getState().activeDocumentId
+  // Captured before the deferred mirror: the outgoing root's sidebar queries must not be
+  // refetched once main's authoritative root has moved (see invalidateWorkspaceQueries).
+  const previousRoot = useUIStore.getState().workspaceRoot
+  // Assigned only on paths that actually swap roots. Freezing before the unsaved guard or the
+  // dirty-tab dialog would leave the outgoing root's mount refetches disabled forever when the
+  // user cancels: queryClient.clear() does not clear query defaults. Each branch freezes just
+  // before its first store mutation that can remount a useDocuments observer, and unfreezes in
+  // the finally after the UI root mirror commits. Only the open path calls `holdSnapshot()`:
+  // switch imports through bare IPC, bypassing `useImportDocuments`' blanket list invalidation.
+  let outgoingRoot!: ReturnType<typeof freezeWorkspaceRootQueries>
   const targetPath = options.openPath ?? null
   const replayTabId = options.replayTabId ?? null
 
@@ -94,6 +108,9 @@ async function switchWorkspaceBody(
       keepCurrent && currentPath && activeId
         ? useUIStore.getState().unsavedBuffers[activeId]
         : undefined
+    // Freeze before closeDocument() can remount a `useDocuments` observer against main's
+    // already-swapped store, which would render the outgoing root empty for one frame.
+    outgoingRoot = freezeWorkspaceRootQueries(previousRoot)
     if (!keepCurrent) useUIStore.getState().closeDocument()
     const pathToKeep = keepCurrent ? currentPath : null
     const tabId: string | null = useTabsStore.getState().activeTabId
@@ -106,57 +123,69 @@ async function switchWorkspaceBody(
     useNavigationHistory.getState().pruneOutOfRoot(nextRoot)
     // The tab that will DISPLAY the pushed entry (a fresh openTab here, since none existed).
     let displayedTabId: string | null = null
-    const opened = await withoutHistoryRecording(async () => {
-      await applyWorkspaceRoot(nextRoot)
-      const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
-      const caseSensitive = pathCaseSensitive()
-      const forwardSlashes = (path: string) => path.replace(/\\/g, '/')
-      const backfill = markdownFiles.filter((file) => {
-        if (!isDirInFolder(file, nextRoot)) return false
-        const normalized = forwardSlashes(file)
-        if (targetPath && arePathsSame(normalized, forwardSlashes(targetPath), caseSensitive)) {
-          return false
-        }
-        if (pathToKeep && arePathsSame(normalized, forwardSlashes(pathToKeep), caseSensitive)) {
-          return false
-        }
-        return true
-      })
-      await window.api.documents.importMany(backfill)
-      if (targetPath) {
-        const doc = await window.api.documents.import(targetPath)
-        if (doc) {
-          // An explicit targetPath (the four-way "switch workspace here" choice, or a replayed
-          // external-switch entry) is NOT a "first file of a new root": the user named this file.
-          // F16 removed the old `activeId` condition, which silently imported the file but opened
-          // no tab when the workspace was empty and recorded a tab-less history entry.
-          displayedTabId = useTabsStore.getState().openTab(doc.id, {
-            title: doc.title,
-            unpinned: true,
-          })
-          return { path: targetPath, title: doc.title }
-        }
-      }
-      if (pathToKeep) {
-        const doc = await window.api.documents.import(pathToKeep)
-        if (doc) {
-          displayedTabId = useTabsStore
-            .getState()
-            .openTab(doc.id, { title: doc.title, unpinned: true })
-          if (buffer) {
-            useUIStore
-              .getState()
-              .reportUnsavedBuffer(doc.id, buffer.content, buffer.title ?? doc.title)
-            useUIStore.getState().setDirty(true)
+    let opened!: { path: string; title: string } | null
+    try {
+      opened = await withoutHistoryRecording(async () => {
+        await setMainWorkspaceRoot(nextRoot)
+        const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
+        const caseSensitive = pathCaseSensitive()
+        const forwardSlashes = (path: string) => path.replace(/\\/g, '/')
+        const backfill = markdownFiles.filter((file) => {
+          if (!isDirInFolder(file, nextRoot)) return false
+          const normalized = forwardSlashes(file)
+          if (targetPath && arePathsSame(normalized, forwardSlashes(targetPath), caseSensitive)) {
+            return false
           }
-          return { path: pathToKeep, title: doc.title }
+          if (pathToKeep && arePathsSame(normalized, forwardSlashes(pathToKeep), caseSensitive)) {
+            return false
+          }
+          return true
+        })
+        await window.api.documents.importMany(backfill)
+        if (targetPath) {
+          const doc = await window.api.documents.import(targetPath)
+          if (doc) {
+            // An explicit targetPath (the four-way "switch workspace here" choice, or a replayed
+            // external-switch entry) is NOT a "first file of a new root": the user named this file.
+            // F16 removed the old `activeId` condition, which silently imported the file but opened
+            // no tab when the workspace was empty and recorded a tab-less history entry.
+            displayedTabId = useTabsStore.getState().openTab(doc.id, {
+              title: doc.title,
+              unpinned: true,
+            })
+            return { path: targetPath, title: doc.title }
+          }
         }
-        useUIStore.getState().closeDocument()
-      }
-      return null
-    })
+        if (pathToKeep) {
+          const doc = await window.api.documents.import(pathToKeep)
+          if (doc) {
+            displayedTabId = useTabsStore
+              .getState()
+              .openTab(doc.id, { title: doc.title, unpinned: true })
+            if (buffer) {
+              useUIStore
+                .getState()
+                .reportUnsavedBuffer(doc.id, buffer.content, buffer.title ?? doc.title)
+              useUIStore.getState().setDirty(true)
+            }
+            return { path: pathToKeep, title: doc.title }
+          }
+          useUIStore.getState().closeDocument()
+        }
+        return null
+      })
+    } finally {
+      // Mirror the UI root only after the replacement content has landed (same rule as
+      // openWorkspaceCore): an early mirror makes the sidebar render the new root's empty
+      // state while its files are still being imported. Seeding the new root's sidebar
+      // queries first keeps the mirror itself atomic. The finally keeps main and the
+      // renderer consistent if an import throws.
+      await prefetchWorkspaceRoot(nextRoot)
+      useUIStore.getState().setWorkspaceRoot(nextRoot)
+      outgoingRoot.restore()
+    }
     useUIStore.getState().bumpDocumentState()
-    queryClient.invalidateQueries({ queryKey: DOCS_KEY })
+    invalidateWorkspaceQueries(previousRoot)
     if (opened && options.record !== false) {
       const history = getHistory(tabId ?? '') ?? useNavigationHistory
       history.getState().push(opened.path, {
@@ -211,6 +240,10 @@ async function switchWorkspaceBody(
     if (selectFileLocked(useUIStore.getState())) return false
   }
 
+  // The prompts above may have been cancelled; only now is the swap committed. Freeze before
+  // closeTabDocument/removeTabs remount sidebar observers against main's already-swapped store.
+  outgoingRoot = freezeWorkspaceRootQueries(previousRoot)
+
   const activeTabId = useTabsStore.getState().activeTabId
   // When removeTabs drops the active tab it clears activeTabId; the fallback must follow the
   // same right-first policy as closing a single tab (tabList.neighbourAfterRemove), otherwise
@@ -248,73 +281,85 @@ async function switchWorkspaceBody(
       useTabsStore.getState().activateTab(fallback)
     }
   }
-  const opened = await withoutHistoryRecording(async () => {
-    await applyWorkspaceRoot(nextRoot)
+  let opened!: { path: string; title: string } | null
+  try {
+    opened = await withoutHistoryRecording(async () => {
+      await setMainWorkspaceRoot(nextRoot)
 
-    const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
-    const caseSensitive = pathCaseSensitive()
-    const forwardSlashes = (path: string) => path.replace(/\\/g, '/')
-    const occupied = [...kept.map((tab) => tab.path), ...(targetPath ? [targetPath] : [])]
-    const backfill = markdownFiles.filter((file) => {
-      if (!isDirInFolder(file, nextRoot)) return false
-      const normalized = forwardSlashes(file)
-      return !occupied.some((path) => arePathsSame(normalized, forwardSlashes(path), caseSensitive))
-    })
-    await window.api.documents.importMany(backfill)
+      const { markdownFiles } = await window.api.files.resolvePaths([nextRoot])
+      const caseSensitive = pathCaseSensitive()
+      const forwardSlashes = (path: string) => path.replace(/\\/g, '/')
+      const occupied = [...kept.map((tab) => tab.path), ...(targetPath ? [targetPath] : [])]
+      const backfill = markdownFiles.filter((file) => {
+        if (!isDirInFolder(file, nextRoot)) return false
+        const normalized = forwardSlashes(file)
+        return !occupied.some((path) =>
+          arePathsSame(normalized, forwardSlashes(path), caseSensitive),
+        )
+      })
+      await window.api.documents.importMany(backfill)
 
-    // Re-import kept tabs one by one so each document id is fresh in the swapped store.
-    for (const item of kept) {
-      const doc = await window.api.documents.import(item.path)
-      if (!doc) {
-        useUIStore.getState().clearUnsavedBuffer(item.documentId)
-        useTabsStore.getState().closeTab(item.tabId)
-        continue
-      }
-      const tabsStore = useTabsStore.getState()
-      tabsStore.replaceDocument(item.tabId, doc.id)
-      tabsStore.updateTab(item.tabId, { title: doc.title, external: false })
-      const buffer = useUIStore.getState().unsavedBuffers[item.documentId]
-      useUIStore.getState().clearUnsavedBuffer(item.documentId)
-      if (buffer) {
-        useUIStore
-          .getState()
-          .reportUnsavedBuffer(doc.id, buffer.content, buffer.title || item.title || doc.title)
-      }
-    }
-
-    // ADR-0040: ids replaced by the swap no longer belong to any tab. Clear them so dirty checks
-    // and the document-state revision reflect only live drafts. Fresh ids are not in this array.
-    for (const id of oldBufferIds) useUIStore.getState().clearUnsavedBuffer(id)
-
-    if (targetPath) {
-      const doc = await window.api.documents.import(targetPath)
-      if (doc) {
-        const tabsStore = useTabsStore.getState()
-        if (replayTabId && tabsStore.tabs.some((tab) => tab.id === replayTabId)) {
-          tabsStore.replaceDocument(replayTabId, doc.id)
-          tabsStore.updateTab(replayTabId, { title: doc.title, external: false })
-          displayedTabId = replayTabId
-        } else {
-          displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, unpinned: true })
+      // Re-import kept tabs one by one so each document id is fresh in the swapped store.
+      for (const item of kept) {
+        const doc = await window.api.documents.import(item.path)
+        if (!doc) {
+          useUIStore.getState().clearUnsavedBuffer(item.documentId)
+          useTabsStore.getState().closeTab(item.tabId)
+          continue
         }
-        // Activate the replay target BEFORE ensureActiveTab(): that helper is only a
-        // post-removal fallback and no-ops while any tab is active. Normal navigation must
-        // keep the existing active tab; ADR-0042 replay must activate the entry's recorded tab.
-        if (options.record === false) useTabsStore.getState().activateTab(displayedTabId)
-        ensureActiveTab()
-        return { path: targetPath, title: doc.title }
+        const tabsStore = useTabsStore.getState()
+        tabsStore.replaceDocument(item.tabId, doc.id)
+        tabsStore.updateTab(item.tabId, { title: doc.title, external: false })
+        const buffer = useUIStore.getState().unsavedBuffers[item.documentId]
+        useUIStore.getState().clearUnsavedBuffer(item.documentId)
+        if (buffer) {
+          useUIStore
+            .getState()
+            .reportUnsavedBuffer(doc.id, buffer.content, buffer.title || item.title || doc.title)
+        }
       }
-    }
 
-    const active = useTabsStore.getState().tabs.find((tab) => tab.id === activeTabId)
-    const activeDoc = active ? await window.api.documents.get(active.documentId) : null
-    ensureActiveTab()
-    if (active && activeDoc?.filePath) return { path: activeDoc.filePath, title: active.title }
-    return null
-  })
+      // ADR-0040: ids replaced by the swap no longer belong to any tab. Clear them so dirty checks
+      // and the document-state revision reflect only live drafts. Fresh ids are not in this array.
+      for (const id of oldBufferIds) useUIStore.getState().clearUnsavedBuffer(id)
+
+      if (targetPath) {
+        const doc = await window.api.documents.import(targetPath)
+        if (doc) {
+          const tabsStore = useTabsStore.getState()
+          if (replayTabId && tabsStore.tabs.some((tab) => tab.id === replayTabId)) {
+            tabsStore.replaceDocument(replayTabId, doc.id)
+            tabsStore.updateTab(replayTabId, { title: doc.title, external: false })
+            displayedTabId = replayTabId
+          } else {
+            displayedTabId = tabsStore.openTab(doc.id, { title: doc.title, unpinned: true })
+          }
+          // Activate the replay target BEFORE ensureActiveTab(): that helper is only a
+          // post-removal fallback and no-ops while any tab is active. Normal navigation must
+          // keep the existing active tab; ADR-0042 replay must activate the entry's recorded tab.
+          if (options.record === false) useTabsStore.getState().activateTab(displayedTabId)
+          ensureActiveTab()
+          return { path: targetPath, title: doc.title }
+        }
+      }
+
+      const active = useTabsStore.getState().tabs.find((tab) => tab.id === activeTabId)
+      const activeDoc = active ? await window.api.documents.get(active.documentId) : null
+      ensureActiveTab()
+      if (active && activeDoc?.filePath) return { path: activeDoc.filePath, title: active.title }
+      return null
+    })
+  } finally {
+    // Deferred root mirror: the sidebar keeps the previous tree until this root's content
+    // is ready; seeding the sidebar queries first avoids one "Loading" frame at the new key.
+    // The finally also keeps main and the renderer in sync on an IPC failure.
+    await prefetchWorkspaceRoot(nextRoot)
+    useUIStore.getState().setWorkspaceRoot(nextRoot)
+    outgoingRoot.restore()
+  }
 
   useUIStore.getState().bumpDocumentState()
-  queryClient.invalidateQueries({ queryKey: DOCS_KEY })
+  invalidateWorkspaceQueries(previousRoot)
   if (opened && options.record !== false) {
     const history = getHistory(activeTabId ?? '') ?? useNavigationHistory
     history.getState().push(opened.path, {

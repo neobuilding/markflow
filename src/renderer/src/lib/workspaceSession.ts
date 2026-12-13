@@ -8,21 +8,21 @@ import { confirmAndDiscardDirtyTabs, discardSettled } from './discardDirtyTabs'
 import { runWorkspaceOperation } from './workspaceTransaction'
 import { arePathsSame } from '../../../../shared/fileUtils'
 import { pathCaseSensitive } from './utils'
+import { freezeWorkspaceRootQueries, prefetchWorkspaceRoot } from './queryClient'
 
 type TFunction = typeof translate
 
 /**
- * Swap the authoritative root in main and mirror it into the renderer for `switchWorkspace`.
+ * Swap the authoritative root in main (store + watcher). This must happen BEFORE importing the
+ * new root's files: `setWorkspaceRoot` clears the document store, so importing first would be
+ * undone by the swap.
  *
- * The switch path needs the UI root in place before resolving / backfilling / activating
- * documents, so the mirror stays ahead of the import here. The open path deliberately does
- * NOT use this helper: mirroring before the import is the exact intermediate state that
- * makes the sidebar flash an empty workspace. `openWorkspaceCore` sets the authoritative
- * root itself and mirrors the UI root only after the import has landed.
+ * The renderer's local mirror is deliberately NOT set here. Both open and switch mirror the UI
+ * root only after the replacement content has landed; mirroring it early makes the sidebar
+ * render the new root's empty state while its files are still being imported.
  */
-export async function applyWorkspaceRoot(root: string): Promise<void> {
+export async function setMainWorkspaceRoot(root: string): Promise<void> {
   await window.api.documents.setWorkspaceRoot(root)
-  useUIStore.getState().setWorkspaceRoot(root)
 }
 
 /** Wait until no native dialog is open AND no discard transaction is mid-cleanup. */
@@ -97,7 +97,12 @@ export async function openWorkspaceCore(
   // be set before import writes into it. Keep the renderer on the old UI root until the import
   // settles, then reveal the new root with its content — mirroring earlier is exactly the empty
   // sidebar frame of N14.
-  await window.api.documents.setWorkspaceRoot(input.root)
+  await setMainWorkspaceRoot(input.root)
+  // Freeze the outgoing root BEFORE the import: the mutation used by `useOpenPaths` invalidates
+  // every `documents/list` query on success, and the old root's observer is still mounted until
+  // the mirror below. Pair it with `restore()` after the mirror — query defaults survive
+  // `queryClient.clear()`, so an unpaired freeze would outlive the swap.
+  const outgoingRootQueries = freezeWorkspaceRootQueries(useUIStore.getState().workspaceRoot)
   let imported: Document[] = []
   try {
     imported = await input.importFiles(input.files)
@@ -108,9 +113,17 @@ export async function openWorkspaceCore(
     // consistent half-state is a sidebar with no tabs, not a stale tab bound to the new root.
     imported = []
   }
-  // The root has already been swapped. Never leave tabs/history from the old root behind,
-  // including the empty-import and import-failure paths.
+  // The import invalidation may already have refetched the outgoing root against main's new
+  // store (→ `[]`); cancel it and put the pre-swap snapshot back so the old tree survives until
+  // the mirror commits.
+  await outgoingRootQueries.holdSnapshot()
+  // Seed the new root's sidebar queries while the old root is still on screen: the mirror and
+  // the tab/history reset below stay in ONE synchronous block, so no "Loading" frame appears
+  // at the new query key. Never leave tabs/history from the old root behind, including the
+  // empty-import and import-failure paths.
+  await prefetchWorkspaceRoot(input.root)
   useUIStore.getState().setWorkspaceRoot(input.root)
+  outgoingRootQueries.restore()
   resetTabsAndHistory()
   useUIStore.getState().bumpDocumentState()
   if (imported.length === 0) return null

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { QueryObserver } from '@tanstack/react-query'
 import type { Document } from '../types'
 import { t } from '../i18n'
 import { useUIStore } from '../store/ui'
 import { useTabsStore } from '../store/tabs'
 import { useNavigationHistory } from '../store/navigationHistory'
 import {
-  applyWorkspaceRoot,
+  setMainWorkspaceRoot,
   closeWorkspaceSession,
   isCloseSessionPending,
   isWindowQuitting,
@@ -18,6 +19,7 @@ import {
   __resetWorkspaceTransactionForTests,
   isWorkspaceOperationPending,
 } from './workspaceTransaction'
+import { DOCS_KEY, queryClient } from './queryClient'
 
 vi.mock('./discardDirtyTabs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./discardDirtyTabs')>()
@@ -64,12 +66,18 @@ beforeEach(async () => {
     dialog: { confirm },
     documents: {
       delete: vi.fn(async () => undefined),
+      list: vi.fn(async (): Promise<Document[]> => []),
+      listFolders: vi.fn(async (): Promise<string[]> => []),
       setWorkspaceRoot: vi.fn(() => teardownDeferred?.promise ?? Promise.resolve()),
     },
   }
   teardownDeferred = null
   useTabsStore.getState().reset()
   useNavigationHistory.getState().reset()
+  // Sidebar queries live in the shared cache; a seeded/frozen key from one case must not decide
+  // another case's assertion. Defaults survive clear(), so the code under test still has to
+  // pair every freeze with restore().
+  queryClient.clear()
   useUIStore.setState({
     unsavedBuffers: {},
     dirty: false,
@@ -91,10 +99,11 @@ beforeEach(async () => {
 })
 
 describe('workspaceSession — mechanical root swap and open core', () => {
-  it('applies the root to main and mirrors it into the renderer', async () => {
-    await applyWorkspaceRoot('/new')
+  it('sets the authoritative root in main without mirroring it into the renderer', async () => {
+    await setMainWorkspaceRoot('/new')
     expect(window.api.documents.setWorkspaceRoot).toHaveBeenCalledWith('/new')
-    expect(useUIStore.getState().workspaceRoot).toBe('/new')
+    // The UI mirror belongs to the caller, after the new root's content has landed.
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
   })
 
   it('waits for an open dialog and for any in-flight discard transaction', async () => {
@@ -375,6 +384,88 @@ describe('workspaceSession — mechanical root swap and open core', () => {
     gate.resolve([doc('a', '/new/a.md')])
     await opening
     expect(useUIStore.getState().workspaceRoot).toBe('/new')
+  })
+
+  it('seeds the new root sidebar queries before mirroring the UI root', async () => {
+    useUIStore.getState().setWorkspaceRoot('/old')
+    const rootWhenListed: Array<string | null> = []
+    const listed = doc('a', '/seeded/a.md')
+    vi.mocked(window.api.documents.list).mockImplementation(async () => {
+      rootWhenListed.push(useUIStore.getState().workspaceRoot)
+      return [listed]
+    })
+    vi.mocked(window.api.documents.listFolders).mockResolvedValueOnce(['/seeded'])
+
+    await openWorkspaceCore({
+      root: '/seeded',
+      files: ['/seeded/a.md'],
+      explicitFiles: [],
+      importFiles: async () => [listed],
+      t,
+    })
+
+    // A new query key with no cached data renders "Loading" for a frame after the mirror.
+    expect(rootWhenListed).toEqual(['/old'])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'list', '/seeded'])).toEqual([listed])
+    expect(queryClient.getQueryData([...DOCS_KEY, 'dirs', '/seeded'])).toEqual(['/seeded'])
+    expect(useUIStore.getState().workspaceRoot).toBe('/seeded')
+  })
+
+  it('restores the outgoing root mount refetch after the open mirror commits', async () => {
+    useUIStore.getState().setWorkspaceRoot('/old')
+    const oldKey = [...DOCS_KEY, 'list', '/old']
+    queryClient.setQueryData(oldKey, [doc('old', '/old/a.md')])
+    vi.mocked(window.api.documents.list).mockImplementation(async () => [])
+
+    await openWorkspaceCore({
+      root: '/new',
+      files: ['/new/a.md'],
+      explicitFiles: [],
+      importFiles: async () => [doc('new', '/new/a.md')],
+      t,
+    })
+
+    const queryFn = vi.fn(async () => [])
+    const observer = new QueryObserver(queryClient, { queryKey: oldKey, queryFn, staleTime: 0 })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await vi.waitFor(() => expect(queryFn).toHaveBeenCalled())
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the outgoing root snapshot when the import invalidation lands before the mirror', async () => {
+    useUIStore.getState().setWorkspaceRoot('/old')
+    const oldKey = [...DOCS_KEY, 'list', '/old']
+    const oldDocs = [doc('old', '/old/a.md')]
+    queryClient.setQueryData(oldKey, oldDocs)
+    vi.mocked(window.api.documents.list).mockResolvedValue([])
+    // `staleTime: Infinity` keeps the observer from refetching on mount, so the only refetch in
+    // this test is the one `invalidateQueries` triggers — the race this case is about.
+    const observer = new QueryObserver(queryClient, {
+      queryKey: oldKey,
+      queryFn: () => window.api.documents.list('/old'),
+      staleTime: Infinity,
+    })
+    const unsubscribe = observer.subscribe(() => {})
+    try {
+      await openWorkspaceCore({
+        root: '/new',
+        files: ['/new/b.md'],
+        explicitFiles: [],
+        importFiles: async () => {
+          // Mirrors `useImportDocuments.onSuccess`: it invalidates EVERY document list query,
+          // including the outgoing root whose observer is still mounted.
+          void queryClient.invalidateQueries({ queryKey: DOCS_KEY })
+          return [doc('new', '/new/b.md')]
+        },
+        t,
+      })
+      expect(queryClient.getQueryData(oldKey)).toEqual(oldDocs)
+    } finally {
+      unsubscribe()
+    }
   })
 })
 
