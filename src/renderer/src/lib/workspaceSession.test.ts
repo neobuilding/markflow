@@ -331,6 +331,51 @@ describe('workspaceSession — mechanical root swap and open core', () => {
     expect(useUIStore.getState().unsavedBuffers['doc']?.content).toBe('# kept')
     expect(useUIStore.getState().workspaceRoot).toBeNull()
   })
+
+  it('does not mirror the new root into the renderer until the import finishes', async () => {
+    // F33 / N14: a blank-start open must stay on the Welcome state while the incoming workspace is
+    // being imported, instead of flashing "current folder bar + empty tree". Gate importFiles
+    // (not the root IPC): in the buggy version the UI mirror runs before importFiles is called, in
+    // the fixed version after it settles — both align with "import started, not finished".
+    const gate = deferred<Document[]>()
+    const importFiles = vi.fn(() => gate.promise)
+    const opening = openWorkspaceCore({
+      root: '/new',
+      files: ['/new/a.md'],
+      explicitFiles: ['/new/a.md'],
+      importFiles,
+      t,
+    })
+    await vi.waitFor(() => expect(importFiles).toHaveBeenCalled())
+    // N14 also requires main's authoritative root to be set before import begins.
+    expect(window.api.documents.setWorkspaceRoot).toHaveBeenCalledWith('/new')
+    expect(useUIStore.getState().workspaceRoot).toBeNull()
+    gate.resolve([doc('a', '/new/a.md')])
+    await opening
+    expect(useUIStore.getState().workspaceRoot).toBe('/new')
+    expect(useTabsStore.getState().tabs).toHaveLength(1)
+  })
+
+  it('keeps the previous root on screen until a replacement import finishes', async () => {
+    // F33 / N14 second scenario: replacing a workspace must not flash an empty new root. The
+    // sidebar keeps showing the old tree until the new documents are ready to render.
+    useUIStore.getState().setWorkspaceRoot('/old')
+    const gate = deferred<Document[]>()
+    const importFiles = vi.fn(() => gate.promise)
+    const opening = openWorkspaceCore({
+      root: '/new',
+      files: ['/new/a.md'],
+      explicitFiles: [],
+      importFiles,
+      t,
+    })
+    await vi.waitFor(() => expect(importFiles).toHaveBeenCalled())
+    expect(window.api.documents.setWorkspaceRoot).toHaveBeenCalledWith('/new')
+    expect(useUIStore.getState().workspaceRoot).toBe('/old')
+    gate.resolve([doc('a', '/new/a.md')])
+    await opening
+    expect(useUIStore.getState().workspaceRoot).toBe('/new')
+  })
 })
 
 describe('workspaceSession — close session', () => {

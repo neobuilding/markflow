@@ -216,9 +216,13 @@ test.describe('document tabs', () => {
     // Move the caret away from both ends with real key presses: a caret-only restore would
     // scroll it into view at a DIFFERENT offset, which the assertions below must catch.
     for (let i = 0; i < 35; i += 1) await handle.page.keyboard.press('ArrowUp')
-    const caretText = (await handle.page.locator('.cm-activeLine').first().textContent())?.trim()
-    // Guard against a vacuous baseline: the caret must be in the BODY, not on the heading line.
-    expect(caretText).toMatch(/^body line /)
+    // CodeMirror paints the active-line decoration on a deferred measure pass: an immediate
+    // textContent() can still read the empty trailing line left by Control+End under load.
+    // Use a web-first assertion so the caret line is observed after that pass, then capture the
+    // text for the restore comparison below.
+    const caretLine = handle.page.locator('.cm-activeLine').first()
+    await expect(caretLine).toHaveText(/^body line /)
+    const caretText = (await caretLine.textContent())?.trim()
     // A rendered line's DOM index is NOT a viewport proxy: CodeMirror re-creates virtualized lines
     // on activation, so nth(10) changes text even when scrollTop is identical (measured 165 -> 154
     // with a byte-identical offset). Read the offset from rendered geometry, never the store.

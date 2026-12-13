@@ -330,8 +330,8 @@ export function useOpenPaths() {
         }
 
         // D20: a document outside the root has no relative path, which would make scope matching
-        // and the replace pipeline meaningless for it. Order matters: setting the root clears the
-        // store, so the import must come after it.
+        // and the replace pipeline meaningless for it. The root/import ordering itself lives in
+        // `openWorkspaceCore` (it swaps the main root before importing).
         const files = markdownFiles.filter((f) => isDirInFolder(f, root))
         // The files the user NAMED — not the first file of the new root. The main handler expands a
         // named file into its whole directory for the sidebar, so only this list distinguishes

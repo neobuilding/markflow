@@ -12,9 +12,13 @@ import { pathCaseSensitive } from './utils'
 type TFunction = typeof translate
 
 /**
- * The mechanical part of every root swap: ask main to clear/rebuild its store and watcher, then
- * mirror the authoritative root into the renderer. Depends only on stores, so both open and switch
- * can share it without a `documentNavigation` -> `workspaceSession` cycle.
+ * Swap the authoritative root in main and mirror it into the renderer for `switchWorkspace`.
+ *
+ * The switch path needs the UI root in place before resolving / backfilling / activating
+ * documents, so the mirror stays ahead of the import here. The open path deliberately does
+ * NOT use this helper: mirroring before the import is the exact intermediate state that
+ * makes the sidebar flash an empty workspace. `openWorkspaceCore` sets the authoritative
+ * root itself and mirrors the UI root only after the import has landed.
  */
 export async function applyWorkspaceRoot(root: string): Promise<void> {
   await window.api.documents.setWorkspaceRoot(root)
@@ -89,7 +93,11 @@ export async function openWorkspaceCore(
   if (!(await confirmAndDiscardDirtyTabs(input.t, () => !selectFileLocked(useUIStore.getState()))))
     return null
 
-  await applyWorkspaceRoot(input.root)
+  // Main's setWorkspaceRoot clears and rebuilds its store/watcher, so the authoritative root must
+  // be set before import writes into it. Keep the renderer on the old UI root until the import
+  // settles, then reveal the new root with its content — mirroring earlier is exactly the empty
+  // sidebar frame of N14.
+  await window.api.documents.setWorkspaceRoot(input.root)
   let imported: Document[] = []
   try {
     imported = await input.importFiles(input.files)
@@ -102,6 +110,7 @@ export async function openWorkspaceCore(
   }
   // The root has already been swapped. Never leave tabs/history from the old root behind,
   // including the empty-import and import-failure paths.
+  useUIStore.getState().setWorkspaceRoot(input.root)
   resetTabsAndHistory()
   useUIStore.getState().bumpDocumentState()
   if (imported.length === 0) return null

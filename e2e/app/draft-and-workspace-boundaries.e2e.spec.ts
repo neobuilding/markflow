@@ -11,12 +11,13 @@ import { mkTempDir } from '../helpers/temp'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-// The two findings that cross real system boundaries (PLAN-tabs-followup-fixes-2026-12-11).
+// The findings that cross real system boundaries (PLAN-tabs-followup-fixes-2026-12-11).
 // Every other finding is locked at unit/component level in the official test files
 // (useDocuments.test.tsx, tab-bar.test.tsx, workspaceSwitch.test.ts, ui.test.tsx, …): a red
 // unit test there cannot prove that the real New Draft gesture or the OS file-open ->
-// aggregate-dialog -> workspace-swap wiring is repaired, so these two journeys stay at e2e
-// per ADR-0043 §2.3.
+// aggregate-dialog -> workspace-swap wiring is repaired, so these journeys stay at e2e
+// per ADR-0043 §2.3. The F33 transient frame is locked at unit level (openWorkspaceCore);
+// only the real blank-start journey's final state is locked here.
 //
 // Both native-dialog assertions are system-boundary findings: the call record is never
 // the only assertion — a user-visible follow-up result is asserted alongside it.
@@ -86,6 +87,32 @@ test.describe('tabs followup: draft and workspace boundaries', () => {
     // Switch back through the tab strip: the outgoing document's draft must still be there.
     await page.getByTestId('tab-bar').getByRole('tab').filter({ hasText: 'a' }).click()
     await expect(page.locator('.cm-content')).toContainText('unsaved tail')
+  })
+
+  test('F33: opening a folder from the blank welcome state shows one complete workspace', async () => {
+    const { page } = handle
+    await waitForAppReady(page)
+
+    // Blank start is the F33 repro. The transient "folder bar + empty tree" frame is locked at
+    // unit level (openWorkspaceCore gated on importFiles); this journey locks the user-visible
+    // end state — welcome -> complete workspace — through the real OS file-open boundary.
+    // Both states are end states, so web-first retrying assertions are correct here; this is not a
+    // timing claim about the transient frame (that is locked at unit level).
+    await expect(page.getByTestId('sidebar-welcome-state')).toBeVisible()
+    await expect(page.getByTestId('current-folder-bar')).toHaveCount(0)
+
+    const folder = join(scratch, 'fresh')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'a.md'), '# Fresh\n', 'utf-8')
+
+    // e2e-act-exception: os-file-open-event: the OS file-open event has no DOM path
+    await handle.electronApp.evaluate((electron: any, path: string) => {
+      electron.BrowserWindow.getAllWindows()[0]?.webContents.send('app:open-paths', [path])
+    }, folder)
+
+    await expect(page.getByTestId('current-folder-bar')).toHaveText('fresh')
+    await expect(page.getByTestId('doc-item').filter({ hasText: 'a' })).toBeVisible()
+    await expect(page.getByTestId('tab-bar').getByRole('tab')).toHaveCount(0)
   })
 
   test('switching workspace prompts once for every dirty tab; Cancel keeps root, tabs and draft', async () => {
