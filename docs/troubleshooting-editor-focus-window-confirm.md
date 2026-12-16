@@ -111,9 +111,10 @@ The confirm box shown before switching was a native **`window.confirm`** — an
 > `window` `blur` / `focus` event probes; `DEFER-SWITCH` / `DEFER-SWITCH-FIRE`
 > mark the deferred `setActiveDocumentId` callback used in round 12 (3.5i-A).
 
-The subsequent `setActiveDocumentId` (which forces read-only mode and
-re-renders the editor pane) only _inherits_ that `false` state; it is **not**
-the thing that cleared focus.
+The subsequent `setActiveDocumentId` (which at the time forced read-only mode and
+re-rendered the editor pane) only _inherits_ that `false` state; it is **not**
+the thing that cleared focus. That forced reset was a single-file-era rule, retired in
+ADR-0029 §6; the focus finding here is unaffected.
 
 Why only the dirty path breaks:
 

@@ -384,6 +384,17 @@ const initialSearch = {
 export const selectFileLocked = (s: UIState): boolean =>
   s.printing || s.exporting || s.exportOpen || s.saving
 
+// The tab owns its edit mode (ADR-0040 §3 decision 2, ADR-0029 §6); `editable` in the UI store is
+// the active tab's mirror. A toggle must write BOTH: `activateTab` re-mirrors from `Tab.editable`,
+// so a UI-only change silently reverts to read-only on reactivation. `setEditable` stays a plain
+// mirror write because `mirrorActiveTab` calls it — writing back there would recurse through
+// `updateTab`. With no active tab (legacy/no-tab callers) this writes the UI mirror only.
+function commitEditable(editable: boolean) {
+  useUIStore.setState({ editable })
+  const tabs = useTabsStore.getState()
+  if (tabs.activeTabId) tabs.updateTab(tabs.activeTabId, { editable })
+}
+
 export const useUIStore = create<UIState>((set, get) => ({
   sidebarOpen: true,
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
@@ -470,7 +481,9 @@ export const useUIStore = create<UIState>((set, get) => ({
     let tabId: string
     if (reuse && current.activeTabId) {
       current.replaceDocument(current.activeTabId, id)
-      current.updateTab(current.activeTabId, { title: doc?.title ?? '' })
+      // A different document occupies the reused slot: read-only by default, never inherit the
+      // outgoing document's per-tab edit mode (which now survives switches).
+      current.updateTab(current.activeTabId, { title: doc?.title ?? '', editable: false })
       tabId = current.activeTabId
     } else {
       tabId = current.openTab(id, { title: doc?.title ?? '', unpinned: options?.unpinned })
@@ -503,7 +516,8 @@ export const useUIStore = create<UIState>((set, get) => ({
         options?.unpinned === true && !!tabs.activeTabId && tabs.unpinnedTabId === tabs.activeTabId
       if (reuse && tabs.activeTabId) {
         tabs.replaceDocument(tabs.activeTabId, id)
-        tabs.updateTab(tabs.activeTabId, { title: '' })
+        // Same default for a search-hit jump that replaces the unpinned tab's document.
+        tabs.updateTab(tabs.activeTabId, { title: '', editable: false })
         tabId = tabs.activeTabId
       } else {
         tabId = tabs.openTab(id, { unpinned: options?.unpinned })
@@ -540,19 +554,28 @@ export const useUIStore = create<UIState>((set, get) => ({
         return false
       }
       // A memory-only draft has no file to reload: closing it IS the discard (ADR-0038 §3.5).
+      // Use the tab-aware close path: `closeDocument()` is the legacy no-tab setter and would leave
+      // the draft's tab alive with `editable: true`, re-entering edit mode on switch-back.
       if (s.isNewUnsaved) {
-        s.closeDocument()
+        const tabs = useTabsStore.getState()
+        const activeTab = tabs.tabs.find((tab) => tab.id === tabs.activeTabId)
+        if (activeTab) {
+          s.closeTabDocument(activeTab.documentId, true)
+          tabs.closeTab(activeTab.id)
+        } else {
+          s.closeDocument()
+        }
         return true
       }
       s.clearUnsavedBuffer(s.activeDocumentId ?? '')
       s.setDirty(false)
-      set({ editable: false })
+      commitEditable(false)
       // EditorPane owns the reload mutation; the FileAction bridge is the sanctioned way to
       // reach it from here. It must stay enabled in read-only mode for exactly this flow.
       s.requestFileAction({ type: 'reload' })
       return true
     }
-    set({ editable: !s.editable })
+    commitEditable(!s.editable)
     return true
   },
 

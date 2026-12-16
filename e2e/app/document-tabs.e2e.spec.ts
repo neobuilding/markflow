@@ -177,6 +177,51 @@ test.describe('document tabs', () => {
     await expect(lastLine).toHaveText('z')
   })
 
+  test('a tab in edit mode stays editable across a tab round trip', async () => {
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const a = findFixtureDoc(docs, 'a.md')
+    const b = findFixtureDoc(docs, 'b.md')
+    if (!a || !b) throw new Error('fixture documents are missing')
+
+    const docItem = (doc: ListedDoc) =>
+      handle.page.locator(`[data-testid="doc-item"][data-doc-id="${doc.id}"]`)
+    await docItem(a).dblclick()
+    await docItem(b).click()
+    const tabBar = handle.page.getByTestId('tab-bar')
+    const tabs = tabBar.getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    const editor = handle.page.locator('.cm-content').first()
+    const switchTab = async (key: 'ArrowLeft' | 'ArrowRight') => {
+      await tabBar.locator('[role="tab"][aria-selected="true"]').focus()
+      await handle.page.keyboard.press(key)
+    }
+
+    // Opening B leaves B active; go back to A before entering edit mode on it.
+    await switchTab('ArrowLeft')
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# A')
+
+    // Enter edit mode on A through the real toolbar path (the toggle is in the overflow at the
+    // standard viewport). Prove the gesture worked before leaving the tab.
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+    await handle.page.getByTestId('editor-overflow-btn').click()
+    await handle.page.getByTestId('editor-readonly-btn').click()
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+    await handle.page.keyboard.press('Escape')
+
+    // A never-edited tab keeps the read-only default of its own document.
+    await switchTab('ArrowRight')
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# B')
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+
+    // Returning to A restores A's own edit mode instead of silently resetting it to read-only.
+    await switchTab('ArrowLeft')
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# A')
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+  })
+
   test('clicking tabs keeps the caret and viewport in a long document', async () => {
     const longPath = join(scratch, 'long.md')
     const body = ['# LONG', ...Array.from({ length: 200 }, (_, i) => `body line ${i + 1}`)]

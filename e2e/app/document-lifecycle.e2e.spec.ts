@@ -163,7 +163,7 @@ test.describe('document lifecycle', () => {
     await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
   })
 
-  test('switching documents resets edit mode back to read-only', async () => {
+  test('switching to a freshly opened file leaves it read-only', async () => {
     const { page } = handle
     await waitForAppReady(page)
 
@@ -189,7 +189,8 @@ test.describe('document lifecycle', () => {
     // pass for the wrong reason (an editor that was never left in edit mode).
     await expect(page.locator('.cm-content')).not.toHaveText(beforeText ?? '')
 
-    // Switching documents must drop back to read-only (the classic bug guard).
+    // The target is a never-edited on-disk file: read-only is its own default (ADR-0029 §6).
+    // A tab that HAD been edited keeps its edit mode instead (document-tabs.e2e.spec.ts).
     await expect(page.locator('.cm-content')).toHaveAttribute('contenteditable', 'false')
   })
 

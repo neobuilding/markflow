@@ -84,6 +84,7 @@ describe('documentNavigation', () => {
       title: 'source.md',
       tabId: 'source',
       unpinned: true,
+      editable: true,
     })
     api.documents.get.mockImplementation(async (id: string) =>
       doc(id, id === 'doc-source' ? 'C:/notes/source.md' : 'C:/notes/a.md'),
@@ -93,6 +94,10 @@ describe('documentNavigation', () => {
     const state = useTabsStore.getState()
     expect(state.tabs).toHaveLength(1)
     expect(state.tabs[0].documentId).toBe('existing')
+    expect(
+      state.tabs[0].editable,
+      'the link target is a different document in the reused slot, so it starts read-only',
+    ).toBe(false)
     expect(state.unpinnedTabId).toBe(source)
     expect(useUIStore.getState().activeDocumentId).toBe('existing')
     const history = useNavigationHistory.getState()
@@ -332,7 +337,7 @@ describe('documentNavigation', () => {
     ])
     const tab = useTabsStore
       .getState()
-      .openTab('current-doc', { tabId: 'unpinned', unpinned: true })
+      .openTab('current-doc', { tabId: 'unpinned', unpinned: true, editable: true })
     seedHistory(
       'unpinned',
       [{ path: 'C:/notes/source.md' }, { path: 'C:/notes/current.md', tabId: 'unpinned' }],
@@ -343,6 +348,10 @@ describe('documentNavigation', () => {
     expect(state.tabs).toHaveLength(1)
     expect(state.tabs[0].id).toBe(tab)
     expect(state.tabs[0].documentId).toBe('source-doc')
+    expect(
+      state.tabs[0].editable,
+      'replay replaces the document in the reused slot, so it starts read-only',
+    ).toBe(false)
     expect(state.activeTabId).toBe(tab)
   })
 

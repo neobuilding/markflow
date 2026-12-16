@@ -28,7 +28,7 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   ADR-0006). **New File…** (File menu, sidebar `+`, sidebar context menus) is filesystem-bound: it names and
   writes a real Markdown file into the **open folder**, so it is unavailable with no folder open, and it
   resolves the typed name through `resolveNewFileTarget` (ADR-0011).
-- **Read-only by default** — files open read-only to prevent accidental edits; toggle to Edit mode anytime.
+- **Read-only by default** — a never-edited document opens read-only; each tab keeps its own edit mode across switches (ADR-0029 §6).
 - **Renaming is a file operation, not an edit** — renaming from the sidebar is an inline, immediate on-disk
   move (`documents:rename-file`): it does **not** require Edit mode, does not switch the document into edit
   mode, and needs no save. It works on any listed file, not just the open one. (The **title bar /
@@ -83,8 +83,8 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   execution point, so the new-window and cancel branches do not prompt. Non-Markdown local files and
   URI schemes retain the earlier Open / Copy / Cancel dialog (ADR-0038 §3.1.3).
 - **Tab (标签页)** — one open document in a window's tab strip, keyed by a stable `id` that survives
-  workspace re-import and cross-window moves; it owns a draft (body + title). All tabs in a window
-  share the window's workspace root, document store, and global navigation history (ADR-0040/0042).
+  workspace re-import and cross-window moves; it owns a draft (body + title) and its own edit mode,
+  mirrored into the UI store. All tabs share the workspace root, store, and navigation history (ADR-0040/0042).
 - **Tab editing position (标签编辑位置)** — the caret range and editor viewport offset remembered
   for a tab while another tab is active, so reactivation returns the reader to the same place. In
   split mode the rendered pane shows the same region as the editor; neither value is part of
@@ -346,10 +346,10 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   (and writes no pending match) and returns focus to the editor. Side effects such as creating a
   document happen **after** the prompt. It exists because MarkFlow keeps one active document whose
   unsaved buffer lives only in the editor, so a switch would otherwise destroy it — VS Code needs no
-  such prompt because it keeps a dirty working copy per editor (ADR-0023 decision 9). The guard
-  governs **switching** and, since ADR-0029 §5, leaving edit mode for read-only while dirty (a
-  confirmed discard also reloads the file from disk); unsaved text still participates in search
-  (see **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
+  such prompt because it keeps a dirty working copy per editor. Switching tabs no longer prompts
+  or forces read-only: each tab keeps its draft and edit mode (ADR-0040, ADR-0029 §6). Since ADR-0029
+  §5, leaving edit mode for read-only while dirty confirms a discard and reloads from disk; unsaved
+  text (see **Dirty buffer snapshot**) still participates in search and is skipped by cross-file replace.
   _See also_: **Search view**, **Global toolbar**.
 - **Search entry points (搜索入口)** — every entry must **name its own range** in its visible label or
   tooltip, because no two of them search the same thing:

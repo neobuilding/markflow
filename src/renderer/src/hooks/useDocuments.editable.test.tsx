@@ -117,7 +117,7 @@ beforeEach(() => {
   useUIStore.getState().setWorkspaceRoot(null)
 })
 
-describe('editable mode — switching files always returns to read-only', () => {
+describe('editable mode — read-only default with per-tab ownership', () => {
   it('opening a file is read-only', async () => {
     const { result } = mountHook(() => useOpenPaths())
     const openPaths = result.current
@@ -129,7 +129,7 @@ describe('editable mode — switching files always returns to read-only', () => 
     expect(useUIStore.getState().editable).toBe(false)
   })
 
-  it('editing A, then switching to B via openPaths -> B is read-only again', async () => {
+  it('editing A, then opening B via openPaths -> B starts read-only', async () => {
     const { result } = mountHook(() => useOpenPaths())
     const openPaths = result.current
     await act(async () => {
@@ -145,7 +145,7 @@ describe('editable mode — switching files always returns to read-only', () => 
       await openPaths.mutateAsync(['/b.md'])
       await useUIStore.getState().selectDocument('b')
     })
-    // Switching documents must reset to read-only.
+    // B is a freshly opened document: read-only is its own default, not a reset of A.
     expect(useUIStore.getState().editable).toBe(false)
     expect(useUIStore.getState().activeDocumentId).toBe('b')
   })
@@ -156,7 +156,8 @@ describe('editable mode — switching files always returns to read-only', () => 
     const doc = await act(async () => {
       return await create.mutateAsync({ title: 'Untitled' })
     })
-    // The real callers (Sidebar/NewDocumentDialog) do this right after create:
+    // Arrange the UI mirror directly (production's createDraft() opens a tab with editable:true,
+    // which mirrors the same flags); this case is about the read-only default of the next file.
     act(() => {
       useUIStore.getState().setActiveDocumentId(doc!.id)
       useUIStore.getState().setEditable(true)
@@ -166,7 +167,7 @@ describe('editable mode — switching files always returns to read-only', () => 
     expect(useUIStore.getState().editable).toBe(true)
   })
 
-  it('switching away from a new doc then back returns to read-only', async () => {
+  it('switching away from a new draft to a fresh file shows read-only', async () => {
     const { result } = mountHook(() => useCreateDocument())
     const create = result.current
     const doc = await act(async () => {
@@ -177,7 +178,7 @@ describe('editable mode — switching files always returns to read-only', () => 
       useUIStore.getState().setEditable(true)
     })
     expect(useUIStore.getState().editable).toBe(true)
-    // Switch to an opened file -> read-only
+    // Switch to an opened file -> that document's own read-only default.
     const { result: openRes } = mountHook(() => useOpenPaths())
     const openPaths = openRes.current
     await act(async () => {

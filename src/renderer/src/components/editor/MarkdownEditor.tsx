@@ -743,11 +743,11 @@ export function MarkdownEditor({
     }
     isInternalChange.current = false
 
-    // A document switch must always re-apply the current editable state, otherwise the editor
-    // can stay stuck in the previous document's read-only/edit mode after switching files
-    // (editable is a global flag that the switch itself doesn't change, so its dedicated effect
-    // may not re-run leaving the editor out of sync with the toolbar). Reconfigure BOTH facets
-    // together so read-only and editable can never diverge.
+    // A document switch must always re-apply the current editable state: `activateTab` mirrors the
+    // target tab's own mode into the UI flag, so re-entering edit mode on A stays in effect when A
+    // is reactivated while a fresh tab B remains read-only. Without this the shared CodeMirror view
+    // could keep the previous document's facets. Reconfigure BOTH facets together so read-only and
+    // editable can never diverge.
     if (isDocSwitch) {
       // NOTE on EditorState.readOnly: it is an advisory facet. CodeMirror's own
       // code only reads it to disable its built-in commands / input handling and

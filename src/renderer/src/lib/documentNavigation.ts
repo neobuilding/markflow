@@ -104,11 +104,13 @@ export async function navigateToPath(
       targetTabId = existingTab.id
     } else if (replayReuse && replayTab) {
       tabs.replaceDocument(replayTab.id, activeDoc.id)
-      tabs.updateTab(replayTab.id, { title: activeDoc.title ?? '' })
+      // Replay replaces the slot's document: the target starts read-only, not with the outgoing
+      // tab's per-tab edit mode (which now survives ordinary tab switches).
+      tabs.updateTab(replayTab.id, { title: activeDoc.title ?? '', editable: false })
       targetTabId = replayTab.id
     } else if (unpinnedReuse && tabId) {
       tabs.replaceDocument(tabId, activeDoc.id)
-      tabs.updateTab(tabId, { title: activeDoc.title ?? '' })
+      tabs.updateTab(tabId, { title: activeDoc.title ?? '', editable: false })
       targetTabId = tabId
     } else {
       targetTabId = tabs.openTab(activeDoc.id, {

@@ -467,6 +467,7 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     const source = useTabsStore.getState().openTab('hit-source', {
       tabId: 'hit-source',
       unpinned: true,
+      editable: true,
     })
     await expect(
       useUIStore.getState().openDocumentAt('hit-target', 4, 8, { unpinned: true }),
@@ -475,6 +476,11 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     expect(tabs.unpinnedTabId).toBe(source)
     expect(tabs.tabs).toHaveLength(1)
     expect(tabs.tabs[0].documentId).toBe('hit-target')
+    expect(
+      tabs.tabs[0].editable,
+      'a different document replacing an editable unpinned tab starts read-only',
+    ).toBe(false)
+    expect(useUIStore.getState().editable).toBe(false)
     await waitFor(() => {
       const history = useNavigationHistory.getState()
       expect(history.entryAt(history.cursor)).toMatchObject({
@@ -554,7 +560,11 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
       title: 'target.md',
     }))
     ;(window as unknown as { api: unknown }).api = { documents: { get } }
-    const source = useTabsStore.getState().openTab('source', { tabId: 'source', unpinned: true })
+    const source = useTabsStore.getState().openTab('source', {
+      tabId: 'source',
+      unpinned: true,
+      editable: true,
+    })
     await expect(useUIStore.getState().selectDocument('target', { unpinned: true })).resolves.toBe(
       true,
     )
@@ -564,6 +574,11 @@ describe('useUIStore — guarded document switching (ADR-0023)', () => {
     expect(tabs.unpinnedTabId).toBe(source)
     expect(tabs.tabs[0].id).toBe(source)
     expect(tabs.activeTabId).toBe(tabs.unpinnedTabId)
+    expect(
+      tabs.tabs[0].editable,
+      'a different document replacing an editable unpinned tab starts read-only',
+    ).toBe(false)
+    expect(useUIStore.getState().editable).toBe(false)
   })
 
   it('selectDocument preview activates an already-pinned target without moving the slot', async () => {
@@ -663,6 +678,9 @@ describe('useUIStore — guarded edit/read-only toggle', () => {
       dialog: { confirm },
       documents: { delete: deleteDoc },
     }
+    // toggleEditable now writes through to the active tab; start every case with no tabs so
+    // the dirty flag is set explicitly by the case rather than re-mirrored from a leftover tab.
+    useTabsStore.getState().reset()
     const s = useUIStore.getState()
     s.setLanguage('en')
     s.setActiveDocumentId('a')
@@ -710,11 +728,37 @@ describe('useUIStore — guarded edit/read-only toggle', () => {
     expect(useUIStore.getState().pendingFileAction).toEqual({ type: 'reload' })
   })
 
+  it('closes a memory-only draft without any tab through the legacy setter', async () => {
+    useUIStore.getState().setEditable(true)
+    useUIStore.getState().setIsNewUnsaved(true)
+    useUIStore.getState().setDirty(true)
+    const ok = await useUIStore.getState().toggleEditable()
+    expect(ok).toBe(true)
+    expect(window.api.documents.delete).toHaveBeenCalledWith('a')
+    expect(useUIStore.getState().activeDocumentId).toBeNull()
+    expect(useUIStore.getState().editable).toBe(false)
+  })
+
+  it('keeps the tab read-only across a round trip after a confirmed discard', async () => {
+    const tabId = useTabsStore.getState().openTabWithId('a-tab', 'a', { editable: true })
+    useUIStore.getState().setDirty(true)
+    useUIStore.getState().reportUnsavedBuffer('a', 'unsaved text')
+
+    const ok = await useUIStore.getState().toggleEditable()
+    expect(ok, 'the discard was confirmed').toBe(true)
+    expect(useTabsStore.getState().tabs.find((t) => t.id === tabId)?.editable).toBe(false)
+
+    useTabsStore.getState().openTabWithId('b-tab', 'b', { activate: false })
+    useTabsStore.getState().activateTab('b-tab')
+    useTabsStore.getState().activateTab(tabId)
+    expect(useUIStore.getState().editable, 'the left edit mode must not resurrect').toBe(false)
+  })
+
   it('guards a dirty document with no title and no id on the discard path', async () => {
     const s = useUIStore.getState()
     s.setActiveDocumentId(null)
     s.setActiveDocumentTitle(null)
-    // setActiveDocumentId resets edit mode, so re-enter it to exercise the edit -> read-only guard.
+    // No tab is active here, so re-enter edit mode directly to exercise the edit -> read-only guard.
     s.setEditable(true)
     s.setDirty(true)
     const ok = await useUIStore.getState().toggleEditable()
@@ -748,7 +792,9 @@ describe('useUIStore — guarded edit/read-only toggle', () => {
   })
 
   it('closes a memory-only draft on discard instead of requesting a reload', async () => {
-    useUIStore.getState().setIsNewUnsaved(true)
+    const tabId = useTabsStore
+      .getState()
+      .openTabWithId('draft-tab', 'a', { editable: true, isNewUnsaved: true })
     useUIStore.getState().setDirty(true)
     const ok = await useUIStore.getState().toggleEditable()
     expect(ok).toBe(true)
@@ -758,6 +804,10 @@ describe('useUIStore — guarded edit/read-only toggle', () => {
     expect(useUIStore.getState().dirty).toBe(false)
     expect(useUIStore.getState().isNewUnsaved).toBe(false)
     expect(useUIStore.getState().pendingFileAction).toBeNull()
+    expect(
+      useTabsStore.getState().tabs.find((tab) => tab.id === tabId),
+      'the discarded draft tab must not survive with a stale editable flag',
+    ).toBeUndefined()
   })
 })
 

@@ -153,6 +153,37 @@ describe('tabs store (ADR-0040)', () => {
     expect(useUIStore.getState().activeDocumentTitle).toBe('renamed.md')
   })
 
+  describe('per-tab edit mode', () => {
+    it('keeps a tab editable across a switch away and back', async () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { title: 'A.md' })
+      store.openTabWithId('b', 'doc-b', { title: 'B.md', activate: false })
+
+      await useUIStore.getState().toggleEditable()
+      expect(useUIStore.getState().editable, 'A entered edit mode').toBe(true)
+
+      store.activateTab('b')
+      expect(useUIStore.getState().editable, 'a fresh tab stays read-only').toBe(false)
+
+      store.activateTab('a')
+      expect(
+        useUIStore.getState().editable,
+        'reactivating A restores its edit mode instead of silently resetting to read-only',
+      ).toBe(true)
+    })
+
+    it('records the toggle on the active tab in both directions', async () => {
+      const store = useTabsStore.getState()
+      const tabId = store.openTabWithId('a', 'doc-a', { title: 'A.md' })
+
+      await useUIStore.getState().toggleEditable()
+      expect(useTabsStore.getState().tabs.find((t) => t.id === tabId)?.editable).toBe(true)
+
+      await useUIStore.getState().toggleEditable()
+      expect(useTabsStore.getState().tabs.find((t) => t.id === tabId)?.editable).toBe(false)
+    })
+  })
+
   describe('per-tab editing position', () => {
     it('remembers the caret on leaving a tab and restores it when that tab opens again', () => {
       const store = useTabsStore.getState()
