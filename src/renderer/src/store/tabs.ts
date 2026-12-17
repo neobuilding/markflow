@@ -14,11 +14,11 @@ import { disposeHistory } from './tabHistory'
 import type { EditorPosition } from './navigationHistory'
 import { useUIStore } from './ui'
 
-// ADR-0040 renderer-owned tab list + ADR-0041 single preview slot. `activeTabId` is the source
-// of truth for the active document; `previewTabId` is the single replaceable tab in this window.
+// ADR-0040 renderer-owned tab list + ADR-0041 single unpinned slot. `activeTabId` is the source
+// of truth for the active document; `unpinnedTabId` is the single replaceable tab in this window.
 // `activeDocumentId` / `activeDocumentTitle` / `editable` / `isNewUnsaved` / `dirty` in ui.ts are
-// mirrors written by `activateTab` so existing readers need no change. A tab is a preview iff its
-// id equals `previewTabId`; pinned state is never stored twice on the tab itself.
+// mirrors written by `activateTab` so existing readers need no change. A tab is unpinned iff its
+// id equals `unpinnedTabId`; pinned state is never stored twice on the tab itself.
 //
 // `editorPositions` is the per-tab editing position (ADR-0042's character range). CodeMirror has
 // ONE view for all tabs, so leaving a tab must remember where the caret was before the sync effect
@@ -33,7 +33,7 @@ export type { Tab } from '../lib/tabList'
 export interface TabsState {
   tabs: Tab[]
   activeTabId: string | null
-  previewTabId: string | null
+  unpinnedTabId: string | null
   editorPositions: Record<string, EditorPosition>
   editorScrollPositions: Record<string, number>
 
@@ -69,7 +69,7 @@ function mirrorActiveTab(tab: Tab | undefined): void {
 }
 
 /**
- * Drop the view state of tabs that are gone: a closed tab, a replaced document, or a preview slot
+ * Drop the view state of tabs that are gone: a closed tab, a replaced document, or an unpinned slot
  * that another document took over. The state is keyed by tab id, so keeping it would let a later
  * tab with the same id inherit another document's caret and viewport.
  */
@@ -80,11 +80,11 @@ function withoutTabState<T>(positions: Record<string, T>, tabIds: string[]): Rec
 }
 
 /**
- * Remove a replaced preview without a discard prompt. ADR-0041 pins dirty editors on the first
+ * Remove a replaced unpinned without a discard prompt. ADR-0041 pins dirty editors on the first
  * dirty transition; if an out-of-band path still left a dirty buffer, keeping it is safer than
  * losing the user's edits.
  */
-function disposeReplacedPreview(tab: Tab): boolean {
+function disposeReplacedUnpinned(tab: Tab): boolean {
   const ui = useUIStore.getState()
   if (ui.isTabDirty(tab.documentId)) return false
   ui.closeTabDocument(tab.documentId, tab.isNewUnsaved)
@@ -93,7 +93,7 @@ function disposeReplacedPreview(tab: Tab): boolean {
 }
 
 export const useTabsStore = create<TabsState>((set, get) => {
-  /** Shared ADR-0041 open transition: explicit preview replaces the slot; everything else pins. */
+  /** Shared ADR-0041 open transition: explicit unpinned replaces the slot; everything else pins. */
   function openDocument(
     documentId: string,
     tabId: string | undefined,
@@ -105,43 +105,43 @@ export const useTabsStore = create<TabsState>((set, get) => {
       // openTabWithId is also the handoff/re-import path: an existing tab must pick up the new
       // document's title and flags, exactly as it did before ADR-0041.
       if (tabId !== undefined) set({ tabs: updateTabInList(state.tabs, existing.id, options) })
-      if (options.preview === false && state.previewTabId === existing.id) {
-        set({ previewTabId: null })
+      if (options.unpinned === false && state.unpinnedTabId === existing.id) {
+        set({ unpinnedTabId: null })
       }
-      // Re-opening the current preview, or activating an already-pinned tab, never moves the slot.
+      // Re-opening the current unpinned, or activating an already-pinned tab, never moves the slot.
       if (options.activate !== false) get().activateTab(existing.id)
       return existing.id
     }
 
     let tabs = state.tabs
-    let previewTabId = state.previewTabId
+    let unpinnedTabId = state.unpinnedTabId
     const removedTabIds: string[] = []
-    if (options.preview === true && state.previewTabId) {
-      const previous = tabs.find((tab) => tab.id === state.previewTabId)
+    if (options.unpinned === true && state.unpinnedTabId) {
+      const previous = tabs.find((tab) => tab.id === state.unpinnedTabId)
       if (previous) {
-        if (disposeReplacedPreview(previous)) {
+        if (disposeReplacedUnpinned(previous)) {
           tabs = removeTabFromList(tabs, previous.id).tabs
-          // The replaced preview is gone: its view state must go with it, otherwise a later tab
+          // The replaced unpinned is gone: its view state must go with it, otherwise a later tab
           // that reuses the id would inherit a caret and a viewport from another document.
           removedTabIds.push(previous.id)
         } else {
-          // Exception path: an unexpectedly dirty preview becomes pinned and survives.
-          previewTabId = null
+          // Exception path: an unexpectedly dirty unpinned becomes pinned and survives.
+          unpinnedTabId = null
         }
       }
     }
     const opened = openTabInList(tabs, documentId, { ...options, tabId: tabId ?? options.tabId })
     tabs = opened.tabs
-    if (options.preview === true) previewTabId = opened.tabId
+    if (options.unpinned === true) unpinnedTabId = opened.tabId
     set({
       tabs,
-      previewTabId,
+      unpinnedTabId,
       editorPositions: withoutTabState(get().editorPositions, removedTabIds),
       editorScrollPositions: withoutTabState(get().editorScrollPositions, removedTabIds),
     })
-    if (options.preview === true && useUIStore.getState().isTabDirty(documentId)) {
+    if (options.unpinned === true && useUIStore.getState().isTabDirty(documentId)) {
       // Restored drafts are permanent: a tab that is already dirty must not be replaceable.
-      set({ previewTabId: null })
+      set({ unpinnedTabId: null })
     }
     if (options.activate !== false) get().activateTab(opened.tabId)
     return opened.tabId
@@ -150,7 +150,7 @@ export const useTabsStore = create<TabsState>((set, get) => {
   return {
     tabs: [],
     activeTabId: null,
-    previewTabId: null,
+    unpinnedTabId: null,
     editorPositions: {},
     editorScrollPositions: {},
 
@@ -162,10 +162,11 @@ export const useTabsStore = create<TabsState>((set, get) => {
       const { tabs, activeTabId, editorPositions, editorScrollPositions } = get()
       const tab = tabs.find((item) => item.id === tabId)
       if (!tab) return
-      // Re-activating the ALREADY active tab changes nothing: restoring the remembered position
-      // here would drag the caret back to where the user was when they LAST left the tab, which
+      // Re-activating the ALREADY active tab must not restore a remembered position: doing so
+      // would drag the caret back to where the user was when they LAST left the tab, which
       // reads as a random jump after they kept editing. It also keeps an explicit jump that is
-      // still pending for this document (a search hit in the open file).
+      // still pending for this document (a search hit in the open file). Everything else still
+      // re-mirrors, so a stale title/editable/dirty flag is refreshed.
       if (activeTabId === tabId) {
         mirrorActiveTab(tab)
         return
@@ -203,18 +204,18 @@ export const useTabsStore = create<TabsState>((set, get) => {
     },
 
     pinTab: (tabId) => {
-      if (get().previewTabId === tabId) set({ previewTabId: null })
+      if (get().unpinnedTabId === tabId) set({ unpinnedTabId: null })
     },
 
     pinTabByDocumentId: (documentId) => {
       const state = get()
-      if (!state.previewTabId) return
-      const tab = state.tabs.find((item) => item.id === state.previewTabId)
-      if (tab?.documentId === documentId) set({ previewTabId: null })
+      if (!state.unpinnedTabId) return
+      const tab = state.tabs.find((item) => item.id === state.unpinnedTabId)
+      if (tab?.documentId === documentId) set({ unpinnedTabId: null })
     },
 
     closeTab: (tabId) => {
-      const { tabs, activeTabId, previewTabId, editorPositions, editorScrollPositions } = get()
+      const { tabs, activeTabId, unpinnedTabId, editorPositions, editorScrollPositions } = get()
       const { tabs: next, removedIndex, nextActiveId } = removeTabFromList(tabs, tabId)
       if (removedIndex < 0) return
       set({
@@ -222,7 +223,7 @@ export const useTabsStore = create<TabsState>((set, get) => {
         // The active id is cleared first: activateTab() captures the OUTGOING tab's view state,
         // and the closed tab must not contribute a stale position to the neighbour.
         activeTabId: activeTabId === tabId ? null : activeTabId,
-        previewTabId: previewTabId === tabId ? null : previewTabId,
+        unpinnedTabId: unpinnedTabId === tabId ? null : unpinnedTabId,
         editorPositions: withoutTabState(editorPositions, [tabId]),
         editorScrollPositions: withoutTabState(editorScrollPositions, [tabId]),
       })
@@ -237,7 +238,7 @@ export const useTabsStore = create<TabsState>((set, get) => {
     replaceDocument: (tabId, newDocumentId) => {
       const { tabs: previousTabs, editorPositions, editorScrollPositions } = get()
       const tabs = replaceDocumentInList(previousTabs, tabId, newDocumentId)
-      // A preview slot that changes document must not inherit the previous document's view state.
+      // An unpinned slot that changes document must not inherit the previous document's view state.
       set({
         tabs,
         editorPositions: withoutTabState(editorPositions, [tabId]),
@@ -252,20 +253,20 @@ export const useTabsStore = create<TabsState>((set, get) => {
 
     moveTab: (tabId, toIndex) => {
       // ADR-0041: moving a tab is an explicit commitment to keep it.
-      const { previewTabId } = get()
+      const { unpinnedTabId } = get()
       set({
         tabs: moveTabInList(get().tabs, tabId, toIndex),
-        previewTabId: previewTabId === tabId ? null : previewTabId,
+        unpinnedTabId: unpinnedTabId === tabId ? null : unpinnedTabId,
       })
     },
 
     removeTabs: (tabIds) => {
-      const { tabs, activeTabId, previewTabId, editorPositions, editorScrollPositions } = get()
+      const { tabs, activeTabId, unpinnedTabId, editorPositions, editorScrollPositions } = get()
       const next = removeTabsFromList(tabs, tabIds)
       set({
         tabs: next,
         activeTabId: activeTabId && tabIds.includes(activeTabId) ? null : activeTabId,
-        previewTabId: previewTabId && tabIds.includes(previewTabId) ? null : previewTabId,
+        unpinnedTabId: unpinnedTabId && tabIds.includes(unpinnedTabId) ? null : unpinnedTabId,
         editorPositions: withoutTabState(editorPositions, tabIds),
         editorScrollPositions: withoutTabState(editorScrollPositions, tabIds),
       })
@@ -285,7 +286,7 @@ export const useTabsStore = create<TabsState>((set, get) => {
       set({
         tabs: [],
         activeTabId: null,
-        previewTabId: null,
+        unpinnedTabId: null,
         editorPositions: {},
         editorScrollPositions: {},
       })

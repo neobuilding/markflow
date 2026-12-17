@@ -153,6 +153,37 @@ describe('tabs store (ADR-0040)', () => {
     expect(useUIStore.getState().activeDocumentTitle).toBe('renamed.md')
   })
 
+  describe('per-tab edit mode', () => {
+    it('keeps a tab editable across a switch away and back', async () => {
+      const store = useTabsStore.getState()
+      store.openTabWithId('a', 'doc-a', { title: 'A.md' })
+      store.openTabWithId('b', 'doc-b', { title: 'B.md', activate: false })
+
+      await useUIStore.getState().toggleEditable()
+      expect(useUIStore.getState().editable, 'A entered edit mode').toBe(true)
+
+      store.activateTab('b')
+      expect(useUIStore.getState().editable, 'a fresh tab stays read-only').toBe(false)
+
+      store.activateTab('a')
+      expect(
+        useUIStore.getState().editable,
+        'reactivating A restores its edit mode instead of silently resetting to read-only',
+      ).toBe(true)
+    })
+
+    it('records the toggle on the active tab in both directions', async () => {
+      const store = useTabsStore.getState()
+      const tabId = store.openTabWithId('a', 'doc-a', { title: 'A.md' })
+
+      await useUIStore.getState().toggleEditable()
+      expect(useTabsStore.getState().tabs.find((t) => t.id === tabId)?.editable).toBe(true)
+
+      await useUIStore.getState().toggleEditable()
+      expect(useTabsStore.getState().tabs.find((t) => t.id === tabId)?.editable).toBe(false)
+    })
+  })
+
   describe('per-tab editing position', () => {
     it('remembers the caret on leaving a tab and restores it when that tab opens again', () => {
       const store = useTabsStore.getState()
@@ -311,104 +342,104 @@ describe('tabs store (ADR-0040)', () => {
       expect(useUIStore.getState().pendingMatch).toEqual({ id: 'doc-b', start: 4, end: 4 })
     })
 
-    it('drops the view state of a replaced preview tab', () => {
+    it('drops the view state of a replaced unpinned tab', () => {
       const store = useTabsStore.getState()
-      const previewId = store.openTab('doc-a', { preview: true })
+      const unpinnedId = store.openTab('doc-a', { unpinned: true })
       useTabsStore.setState({
-        editorPositions: { [previewId]: { start: 6, end: 6 } },
-        editorScrollPositions: { [previewId]: 120 },
+        editorPositions: { [unpinnedId]: { start: 6, end: 6 } },
+        editorScrollPositions: { [unpinnedId]: 120 },
       })
 
-      store.openTab('doc-b', { preview: true })
+      store.openTab('doc-b', { unpinned: true })
       expect(useTabsStore.getState().editorPositions).toEqual({})
       expect(useTabsStore.getState().editorScrollPositions).toEqual({})
     })
   })
 
-  describe('ADR-0041 preview slot', () => {
-    it('replaces a clean preview and disposes its draft and history', async () => {
+  describe('ADR-0041 unpinned slot', () => {
+    it('replaces a clean unpinned and disposes its draft and history', async () => {
       const { createHistory, getHistory, __resetTabHistoriesForTests } =
         await import('./tabHistory')
       __resetTabHistoriesForTests()
       const store = useTabsStore.getState()
-      const first = store.openTab('doc-a', { tabId: 'a', preview: true })
+      const first = store.openTab('doc-a', { tabId: 'a', unpinned: true })
       createHistory('a').getState().push('/a.md')
       // Install then clear a buffer without the dirty pin trigger, simulating a save that left
       // the entry behind; replacement must still clean it up.
       useUIStore.setState({ unsavedBuffers: { 'doc-a': { content: '', title: '', revision: 1 } } })
       useUIStore.setState({ unsavedBuffers: {} })
-      const second = store.openTab('doc-b', { tabId: 'b', preview: true })
-      expect(useTabsStore.getState().previewTabId).toBe(second)
+      const second = store.openTab('doc-b', { tabId: 'b', unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBe(second)
       expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual([second])
       // ADR-0042: no per-tab stack to dispose; both ids resolve to the same global stack.
       expect(getHistory(first)).toBe(getHistory(second))
     })
 
-    it('pins an unexpectedly dirty preview instead of discarding it', () => {
+    it('pins an unexpectedly dirty unpinned instead of discarding it', () => {
       const store = useTabsStore.getState()
-      store.openTab('doc-a', { tabId: 'a', preview: true })
+      store.openTab('doc-a', { tabId: 'a', unpinned: true })
       // Bypass reportUnsavedBuffer so the pin trigger is not exercised: this is the safety path.
       useUIStore.setState({ unsavedBuffers: { 'doc-a': { content: 'd', title: '', revision: 1 } } })
-      const second = store.openTab('doc-b', { tabId: 'b', preview: true })
+      const second = store.openTab('doc-b', { tabId: 'b', unpinned: true })
       expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a', second])
-      expect(useTabsStore.getState().previewTabId).toBe(second)
+      expect(useTabsStore.getState().unpinnedTabId).toBe(second)
       expect(useUIStore.getState().unsavedBuffers['doc-a']?.content).toBe('d')
     })
 
-    it('pins a preview on the first dirty report and ignores later reports', () => {
+    it('pins an unpinned tab on the first dirty report and ignores later reports', () => {
       const store = useTabsStore.getState()
-      const id = store.openTab('doc-a', { tabId: 'a', preview: true })
-      expect(useTabsStore.getState().previewTabId).toBe(id)
+      const id = store.openTab('doc-a', { tabId: 'a', unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBe(id)
       useUIStore.getState().reportUnsavedBuffer('doc-a', 'draft', 'A.md')
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
       useUIStore.getState().reportUnsavedBuffer('doc-a', 'draft 2', 'A.md')
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     })
 
-    it('activates existing tabs without moving the preview slot', () => {
+    it('activates existing tabs without moving the unpinned slot', () => {
       const store = useTabsStore.getState()
-      const preview = store.openTab('doc-a', { tabId: 'a', preview: true })
+      const unpinned = store.openTab('doc-a', { tabId: 'a', unpinned: true })
       const pinned = store.openTab('doc-b', { tabId: 'b' })
-      store.openTab('doc-a', { preview: true })
-      expect(useTabsStore.getState().previewTabId).toBe(preview)
-      store.openTab('doc-b', { preview: true })
-      expect(useTabsStore.getState().previewTabId).toBe(preview)
+      store.openTab('doc-a', { unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBe(unpinned)
+      store.openTab('doc-b', { unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBe(unpinned)
       expect(useTabsStore.getState().activeTabId).toBe(pinned)
-      store.openTab('doc-a', { preview: false })
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      store.openTab('doc-a', { unpinned: false })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     })
 
     it('pins the moved tab and clears the slot on close/remove/reset', () => {
       const store = useTabsStore.getState()
-      const a = store.openTab('doc-a', { tabId: 'a', preview: true })
+      const a = store.openTab('doc-a', { tabId: 'a', unpinned: true })
       const b = store.openTab('doc-b', { tabId: 'b' })
       store.moveTab(a, 1)
-      expect(useTabsStore.getState().previewTabId).toBeNull()
-      useTabsStore.setState({ previewTabId: b })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
+      useTabsStore.setState({ unpinnedTabId: b })
       store.closeTab(b)
-      expect(useTabsStore.getState().previewTabId).toBeNull()
-      useTabsStore.setState({ previewTabId: a })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
+      useTabsStore.setState({ unpinnedTabId: a })
       store.removeTabs([a])
-      expect(useTabsStore.getState().previewTabId).toBeNull()
-      useTabsStore.setState({ previewTabId: a })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
+      useTabsStore.setState({ unpinnedTabId: a })
       store.reset()
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     })
 
     it('keeps a handoff tab pinned even when its tab id already exists', () => {
       const store = useTabsStore.getState()
-      const id = store.openTab('doc-a', { tabId: 'a', preview: true })
-      store.openTabWithId('a', 'doc-a', { title: 'A.md', preview: false })
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      const id = store.openTab('doc-a', { tabId: 'a', unpinned: true })
+      store.openTabWithId('a', 'doc-a', { title: 'A.md', unpinned: false })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
       expect(useTabsStore.getState().tabs[0].title).toBe('A.md')
       expect(useTabsStore.getState().tabs[0].id).toBe(id)
     })
 
-    it('pins the current preview on setDirty(true)', () => {
-      const id = useTabsStore.getState().openTab('doc-a', { tabId: 'a', preview: true })
+    it('pins the current unpinned on setDirty(true)', () => {
+      const id = useTabsStore.getState().openTab('doc-a', { tabId: 'a', unpinned: true })
       useUIStore.setState({ activeDocumentId: 'doc-a' })
       useUIStore.getState().setDirty(true)
-      expect(useTabsStore.getState().previewTabId).not.toBe(id)
+      expect(useTabsStore.getState().unpinnedTabId).not.toBe(id)
     })
 
     it('does not activate an existing tab when activate is false', () => {
@@ -420,28 +451,28 @@ describe('tabs store (ADR-0040)', () => {
       expect(useTabsStore.getState().activeTabId).toBe(second)
     })
 
-    it('tolerates a stale preview slot without discarding any tab', () => {
+    it('tolerates a stale unpinned slot without discarding any tab', () => {
       const store = useTabsStore.getState()
       const pinned = store.openTab('doc-a', { tabId: 'a' })
-      useTabsStore.setState({ previewTabId: 'missing' })
-      const preview = store.openTab('doc-b', { tabId: 'b', preview: true })
-      expect(useTabsStore.getState().previewTabId).toBe(preview)
-      expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual([pinned, preview])
+      useTabsStore.setState({ unpinnedTabId: 'missing' })
+      const unpinned = store.openTab('doc-b', { tabId: 'b', unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBe(unpinned)
+      expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual([pinned, unpinned])
     })
 
-    it('never opens a tab with an existing dirty buffer as preview', () => {
+    it('never opens a tab with an existing dirty buffer as unpinned', () => {
       useUIStore.setState({
         unsavedBuffers: { 'doc-dirty': { content: 'draft', title: '', revision: 1 } },
       })
-      const id = useTabsStore.getState().openTab('doc-dirty', { tabId: 'dirty', preview: true })
-      expect(useTabsStore.getState().previewTabId).toBeNull()
+      const id = useTabsStore.getState().openTab('doc-dirty', { tabId: 'dirty', unpinned: true })
+      expect(useTabsStore.getState().unpinnedTabId).toBeNull()
       expect(useTabsStore.getState().tabs[0].id).toBe(id)
     })
 
     it('pinTabByDocumentId ignores a different document', () => {
-      const id = useTabsStore.getState().openTab('doc-a', { tabId: 'a', preview: true })
+      const id = useTabsStore.getState().openTab('doc-a', { tabId: 'a', unpinned: true })
       useTabsStore.getState().pinTabByDocumentId('other')
-      expect(useTabsStore.getState().previewTabId).toBe(id)
+      expect(useTabsStore.getState().unpinnedTabId).toBe(id)
     })
   })
 })

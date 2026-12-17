@@ -666,6 +666,7 @@ export function EditorPane(): React.ReactElement {
   if (!activeDocumentId) {
     return (
       <div className="flex-1 flex flex-col min-w-0 bg-[var(--color-surface)]">
+        <TabBar />
         <div
           data-testid="global-bar"
           className="titlebar-drag flex items-center justify-between px-3 border-b border-[var(--color-border)] bg-[var(--color-surface-overlay)] shrink-0"
@@ -748,38 +749,43 @@ export function EditorPane(): React.ReactElement {
   // tab and opening something else.
   if (!isLoading && !doc) {
     return (
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <div
-            className="flex-1 flex items-center justify-center bg-[var(--color-surface)]"
-            data-testid="editor-missing-state"
-          >
-            <div className="text-sm text-[var(--color-text-tertiary)]">{t('editor.notFound')}</div>
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem
-            data-testid="ed-close-file"
-            onClick={() => {
-              const tabs = useTabsStore.getState()
-              const tab = tabs.tabs.find((t) => t.id === tabs.activeTabId)
-              if (tab) {
-                useUIStore.getState().closeTabDocument(tab.documentId, tab.isNewUnsaved)
-                tabs.closeTab(tab.id)
-              } else closeDocument()
-            }}
-          >
-            <X size={13} /> {t('editor.closeFile')}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem data-testid="ed-open-file" onClick={() => void handleOpenFile()}>
-            <FolderOpen size={13} /> {t('sidebar.openFileAction')}
-          </ContextMenuItem>
-          <ContextMenuItem data-testid="ed-open-folder" onClick={() => void handleOpenFolder()}>
-            <FolderOpen size={13} /> {t('sidebar.openFolderAction')}
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
+      <div className="flex-1 flex flex-col min-w-0 bg-[var(--color-surface)]">
+        <TabBar />
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              className="flex-1 flex items-center justify-center bg-[var(--color-surface)]"
+              data-testid="editor-missing-state"
+            >
+              <div className="text-sm text-[var(--color-text-tertiary)]">
+                {t('editor.notFound')}
+              </div>
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem
+              data-testid="ed-close-file"
+              onClick={() => {
+                const tabs = useTabsStore.getState()
+                const tab = tabs.tabs.find((item) => item.id === tabs.activeTabId)
+                if (tab) {
+                  useUIStore.getState().closeTabDocument(tab.documentId, tab.isNewUnsaved)
+                  tabs.closeTab(tab.id)
+                } else closeDocument()
+              }}
+            >
+              <X size={13} /> {t('editor.closeFile')}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem data-testid="ed-open-file" onClick={() => void handleOpenFile()}>
+              <FolderOpen size={13} /> {t('sidebar.openFileAction')}
+            </ContextMenuItem>
+            <ContextMenuItem data-testid="ed-open-folder" onClick={() => void handleOpenFolder()}>
+              <FolderOpen size={13} /> {t('sidebar.openFolderAction')}
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      </div>
     )
   }
 
@@ -823,7 +829,8 @@ export function EditorPane(): React.ReactElement {
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-[var(--color-surface)]">
-      {/* ADR-0040: the tab strip sits above the global toolbar and is always mounted. */}
+      {/* ADR-0040: the tab strip sits above the global toolbar and is mounted in every
+          branch that can have tabs (including the empty and missing-document states). */}
       <TabBar />
       {/* Toolbar */}
       <div

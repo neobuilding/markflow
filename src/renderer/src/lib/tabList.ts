@@ -23,9 +23,9 @@ export interface OpenTabOptions {
   /**
    * ADR-0041: `true` asks for the window's single replaceable (unpinned) tab; `false` asks to
    * make an existing unpinned tab permanent. Omitted means pinned — only explicit user
-   * preview actions opt into the slot.
+   * unpinned actions opt into the slot.
    */
-  preview?: boolean
+  unpinned?: boolean
 }
 
 let tabCounter = 0

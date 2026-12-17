@@ -89,8 +89,11 @@ test.describe('workspace-external four-way choice', () => {
     await waitForAppReady(second)
 
     expect(handle.electronApp.windows().length).toBe(2)
-    // The new window owns the file AND its folder as its workspace.
+    // The new window owns the file AND its folder as its workspace. F16: a workspace root alone
+    // does not open a tab; the imported file is listed in the sidebar and one click opens it.
     await expect.poll(() => workspaceFolderName(second)).toBe('outside')
+    await expect(second.getByTestId('doc-item').first()).toBeVisible()
+    await second.getByTestId('doc-item').first().click()
     await expect.poll(() => activeTabTitle(second)).toBe('outside')
     // The window the user came from keeps its own workspace.
     await expect.poll(() => workspaceFolderName(handle.page)).toBe('workspace')

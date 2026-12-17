@@ -4,6 +4,7 @@ import {
   closeApp,
   installConfirmSpy,
   getConfirmCalls,
+  releaseConfirm,
   type AppHandle,
 } from '../helpers/launch'
 import { resetAppState } from '../helpers/reset'
@@ -87,6 +88,27 @@ test.describe('document tabs', () => {
   }): number =>
     Math.round((sample.editor / Math.max(1, sample.editorMax)) * Math.max(1, sample.previewMax))
 
+  // Parking a viewport is an arrange step, not an assertion: sample the RENDERED geometry until
+  // both panes stop moving instead of guessing with a fixed sleep. A slow runner can still be
+  // mid-scroll after 120/150 ms, which makes the captured baseline flaky; expect.poll on geometry
+  // a locator cannot express is the web-first equivalent (ADR-0043).
+  const waitForPanesToSettle = async (message: string) => {
+    let previous = ''
+    let stableSamples = 0
+    await expect
+      .poll(
+        async () => {
+          const panes = await readPanes(handle.page)
+          const sample = `${panes.editor}:${panes.preview}`
+          stableSamples = sample === previous ? stableSamples + 1 : 0
+          previous = sample
+          return stableSamples
+        },
+        { message },
+      )
+      .toBeGreaterThanOrEqual(2)
+  }
+
   test('arrow keys switch tabs and the editor binds to the target document', async () => {
     await handle.page.evaluate(async () => {
       const docs = await window.api.documents.list()
@@ -155,6 +177,51 @@ test.describe('document tabs', () => {
     await expect(lastLine).toHaveText('z')
   })
 
+  test('a tab in edit mode stays editable across a tab round trip', async () => {
+    const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
+    const a = findFixtureDoc(docs, 'a.md')
+    const b = findFixtureDoc(docs, 'b.md')
+    if (!a || !b) throw new Error('fixture documents are missing')
+
+    const docItem = (doc: ListedDoc) =>
+      handle.page.locator(`[data-testid="doc-item"][data-doc-id="${doc.id}"]`)
+    await docItem(a).dblclick()
+    await docItem(b).click()
+    const tabBar = handle.page.getByTestId('tab-bar')
+    const tabs = tabBar.getByRole('tab')
+    await expect(tabs).toHaveCount(2)
+    const editor = handle.page.locator('.cm-content').first()
+    const switchTab = async (key: 'ArrowLeft' | 'ArrowRight') => {
+      await tabBar.locator('[role="tab"][aria-selected="true"]').focus()
+      await handle.page.keyboard.press(key)
+    }
+
+    // Opening B leaves B active; go back to A before entering edit mode on it.
+    await switchTab('ArrowLeft')
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# A')
+
+    // Enter edit mode on A through the real toolbar path (the toggle is in the overflow at the
+    // standard viewport). Prove the gesture worked before leaving the tab.
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+    await handle.page.getByTestId('editor-overflow-btn').click()
+    await handle.page.getByTestId('editor-readonly-btn').click()
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+    await handle.page.keyboard.press('Escape')
+
+    // A never-edited tab keeps the read-only default of its own document.
+    await switchTab('ArrowRight')
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# B')
+    await expect(editor).toHaveAttribute('contenteditable', 'false')
+
+    // Returning to A restores A's own edit mode instead of silently resetting it to read-only.
+    await switchTab('ArrowLeft')
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true')
+    await expect(handle.page.locator('.cm-content .cm-line').first()).toContainText('# A')
+    await expect(editor).toHaveAttribute('contenteditable', 'true')
+  })
+
   test('clicking tabs keeps the caret and viewport in a long document', async () => {
     const longPath = join(scratch, 'long.md')
     const body = ['# LONG', ...Array.from({ length: 200 }, (_, i) => `body line ${i + 1}`)]
@@ -194,9 +261,13 @@ test.describe('document tabs', () => {
     // Move the caret away from both ends with real key presses: a caret-only restore would
     // scroll it into view at a DIFFERENT offset, which the assertions below must catch.
     for (let i = 0; i < 35; i += 1) await handle.page.keyboard.press('ArrowUp')
-    const caretText = (await handle.page.locator('.cm-activeLine').first().textContent())?.trim()
-    // Guard against a vacuous baseline: the caret must be in the BODY, not on the heading line.
-    expect(caretText).toMatch(/^body line /)
+    // CodeMirror paints the active-line decoration on a deferred measure pass: an immediate
+    // textContent() can still read the empty trailing line left by Control+End under load.
+    // Use a web-first assertion so the caret line is observed after that pass, then capture the
+    // text for the restore comparison below.
+    const caretLine = handle.page.locator('.cm-activeLine').first()
+    await expect(caretLine).toHaveText(/^body line /)
+    const caretText = (await caretLine.textContent())?.trim()
     // A rendered line's DOM index is NOT a viewport proxy: CodeMirror re-creates virtualized lines
     // on activation, so nth(10) changes text even when scrollTop is identical (measured 165 -> 154
     // with a byte-identical offset). Read the offset from rendered geometry, never the store.
@@ -309,7 +380,7 @@ test.describe('document tabs', () => {
       if (!box) throw new Error('the editor pane is not visible')
       await handle.page.mouse.move(box.x + 60, box.y + 60)
       await handle.page.mouse.wheel(0, wheelDelta)
-      await handle.page.waitForTimeout(120)
+      await waitForPanesToSettle(`parked panes ${label}`)
       const parked = await readPanes(handle.page)
       expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
       // Parked deep enough that "restored" and "back to the top" are unmistakably different.
@@ -440,7 +511,7 @@ test.describe('document tabs', () => {
       if (!box) throw new Error('the editor pane is not visible')
       await handle.page.mouse.move(box.x + 60, box.y + 60)
       await handle.page.mouse.wheel(0, wheel)
-      await handle.page.waitForTimeout(150)
+      await waitForPanesToSettle(`real-doc parked panes ${label}`)
       const parked = await readPanes(handle.page)
       expect(parked.editor, `parked editor ${label}`).toBeGreaterThan(500)
       expect(projectPreview(parked), `parked preview ${label}`).toBeGreaterThan(150)
@@ -477,19 +548,35 @@ test.describe('document tabs', () => {
     }
   })
 
-  test('opening a workspace opens only the first Markdown file as a tab', async () => {
+  test('F16: opening a workspace imports files into the sidebar but creates no tab', async () => {
     // e2e-act-exception: os-file-open-event: the OS file-open event has no DOM path
     await handle.electronApp.evaluate((electron: any, folder: string) => {
       electron.BrowserWindow.getAllWindows()[0]?.webContents.send('app:open-paths', [folder])
     }, scratch)
     const tabBar = handle.page.getByTestId('tab-bar')
+    // The files are still imported so the user can pick one; only an explicit file selection
+    // (or an explicit single-file input) creates a tab (ADR-0041 decision 8). Wait for the
+    // sidebar row before asserting the tab count: an immediate zero would be vacuously true.
+    await expect(handle.page.getByTestId('doc-item').first()).toBeVisible()
+    await expect(tabBar.getByRole('tab')).toHaveCount(0)
+  })
+
+  test('F16: opening ONE Markdown file opens that file in the editor', async () => {
+    // The regression this guards: keying the tab rule on the resolved root made a single-file open
+    // (menu Open File, OS association, drop, cross-root Save As) import the file into the sidebar
+    // and open NOTHING — the editor came up empty (ADR-0041 decision 8).
+    // e2e-act-exception: os-file-open-event: the OS file-open event has no DOM path
+    await handle.electronApp.evaluate(
+      (electron: any, file: string) => {
+        electron.BrowserWindow.getAllWindows()[0]?.webContents.send('app:open-paths', [file])
+      },
+      join(scratch, 'b.md'),
+    )
+    const tabBar = handle.page.getByTestId('tab-bar')
     await expect(tabBar.getByRole('tab')).toHaveCount(1)
-    // The tab shows the workspace's FIRST markdown file, a.md, as the title 'a' (no extension).
-    // Assert the exact visible text: an accessible-name regex would also match a tab whose name
-    // merely starts with 'a', and the previous `docs[0]?.title` form was vacuous when the
-    // document list came back empty.
-    await expect(tabBar.getByRole('tab').first()).toHaveText('a')
-    await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
+    await expect(tabBar.getByRole('tab').first()).toContainText('b')
+    // The named document is the one on screen, not merely a tab label.
+    await expect(handle.page.locator('.cm-content')).toContainText('B')
   })
 
   test('clicking a file in the sidebar creates a correctly named tab', async () => {
@@ -502,7 +589,7 @@ test.describe('document tabs', () => {
     await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
   })
 
-  test('single-click sidebar files replace the preview tab', async () => {
+  test('single-click sidebar files replace the unpinned tab', async () => {
     const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
     const a = findFixtureDoc(docs, 'a.md')
     const b = findFixtureDoc(docs, 'b.md')
@@ -510,14 +597,14 @@ test.describe('document tabs', () => {
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
     await expect(handle.page.getByTestId('tab-bar').getByRole('tab').first()).toContainText(b.title)
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
   })
@@ -535,19 +622,19 @@ test.describe('document tabs', () => {
 
     await expect(handle.page.getByTestId('tab-bar').getByRole('tab').first()).toContainText(b.title)
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(1)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
   })
 
-  test('a rendered Markdown link from a pinned tab opens a new preview tab', async () => {
+  test('a rendered Markdown link from a pinned tab opens a new unpinned tab', async () => {
     const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
     const a = findFixtureDoc(docs, 'a.md')
     const b = findFixtureDoc(docs, 'b.md')
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).dblclick()
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       0,
     )
     await expect(handle.page.locator('article.markdown-preview a[href="b.md"]')).toHaveCount(1)
@@ -556,7 +643,7 @@ test.describe('document tabs', () => {
 
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
     await expect(handle.page.getByTestId('tab-bar').getByRole('tab').nth(1)).toContainText(b.title)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
   })
@@ -593,9 +680,9 @@ test.describe('document tabs', () => {
     const b = findFixtureDoc(docs, 'b.md')
     if (!a || !b) throw new Error('fixture documents are missing')
 
-    // Pin a, open b as a preview tab, then close b: the neighbour (a) must become active.
+    // Pin a, open b as an unpinned tab, then close b: the neighbour (a) must become active.
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).dblclick()
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       0,
     )
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
@@ -609,33 +696,33 @@ test.describe('document tabs', () => {
     await expect(tabBar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1)
   })
 
-  test('double-click pins a tab; a later preview never replaces it', async () => {
+  test('double-click pins a tab; a later unpinned tab never replaces it', async () => {
     const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
     const a = findFixtureDoc(docs, 'a.md')
     const b = findFixtureDoc(docs, 'b.md')
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).dblclick()
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       0,
     )
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
 
     const tabBar = handle.page.getByTestId('tab-bar')
     await expect(tabBar.getByRole('tab')).toHaveCount(2)
-    await expect(tabBar.locator('[data-preview="true"]')).toHaveCount(1)
+    await expect(tabBar.locator('[data-unpinned="true"]')).toHaveCount(1)
     await expect(tabBar.getByRole('tab').nth(0)).toContainText(b.title)
     await expect(tabBar.getByRole('tab').nth(1)).toContainText(a.title)
   })
 
-  test('editing a preview pins it before another preview opens', async () => {
+  test('editing an unpinned tab pins it before another unpinned tab opens', async () => {
     const docs: ListedDoc[] = await handle.page.evaluate(() => window.api.documents.list())
     const a = findFixtureDoc(docs, 'a.md')
     const b = findFixtureDoc(docs, 'b.md')
     if (!a || !b) throw new Error('fixture documents are missing')
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${a.id}"]`).click()
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
     // e2e-arrange-hook: the behaviour under test is tab pinning, not the edit gesture
@@ -645,7 +732,7 @@ test.describe('document tabs', () => {
 
     await handle.page.locator(`[data-testid="doc-item"][data-doc-id="${b.id}"]`).click()
     await expect(handle.page.locator('[data-testid="tab-bar"] [role="tab"]')).toHaveCount(2)
-    await expect(handle.page.locator('[data-testid="tab-bar"] [data-preview="true"]')).toHaveCount(
+    await expect(handle.page.locator('[data-testid="tab-bar"] [data-unpinned="true"]')).toHaveCount(
       1,
     )
   })
@@ -669,11 +756,61 @@ test.describe('document tabs', () => {
     await handle.electronApp.evaluate((electron: any) => {
       electron.BrowserWindow.getAllWindows()[0]?.close()
     }, undefined)
-    await handle.page.waitForTimeout(300)
+    // The recorded prompt is the synchronization point (a fixed sleep is a guess on a slow host).
+    await expect.poll(async () => (await getConfirmCalls(handle)).length).toBe(1)
     // Cancel (response 0) vetoes the whole close.
     expect(handle.electronApp.windows().length).toBe(windowsBefore)
     const calls = await getConfirmCalls(handle)
-    expect(calls.length).toBeGreaterThan(0)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].message).toContain('unsaved changes')
+  })
+
+  test('repeated close requests merge into one prompt and one veto', async () => {
+    // e2e-act-exception: native-dialog-response: OS dialog buttons cannot be driven by Playwright
+    await installConfirmSpy(handle, { defaultResponse: 0, responses: [0], deferFirst: true })
+    await handle.page.evaluate(async () => {
+      const docs = await window.api.documents.list()
+      const w = window as any
+      w.__tabs.getState().reset()
+      for (const d of docs) {
+        w.__tabs.getState().openTab(d.id, { title: d.title, activate: false })
+        // e2e-arrange-hook: deterministic fixture for the behaviour under test
+        w.__uiStore.getState().reportUnsavedBuffer(d.id, 'draft', d.title)
+      }
+      // e2e-arrange-hook: deterministic fixture for the behaviour under test
+      w.__uiStore.getState().setDirty(true)
+    })
+    const windowsBefore = handle.electronApp.windows().length
+    // Fire both close adapters while the aggregate prompt is held open (N9). This is the
+    // user-visible counterpart of the `closeWorkspaceSession` unit test: a merged request must
+    // share the first prompt instead of asking again after Cancel.
+    const menuClick = handle.page.getByTestId('close-workspace-btn').click()
+    await handle.electronApp.evaluate((electron: any) => {
+      const win = electron.BrowserWindow.getAllWindows()[0]
+      // e2e-act-exception: native-dialog-response: window close/X has no DOM equivalent
+      win?.close()
+    }, undefined)
+    await menuClick
+    await expect.poll(async () => (await getConfirmCalls(handle)).length).toBe(1)
+    await releaseConfirm(handle, 0)
+    // Wait until the confirm record STOPS growing instead of sleeping a fixed amount: a merged
+    // request must not open a second prompt after the veto. Two consecutive equal readings mean
+    // the app had time to record a late prompt and did not.
+    let previous = -1
+    await expect
+      .poll(
+        async () => {
+          const count = (await getConfirmCalls(handle)).length
+          const stable = count === previous ? count : -1
+          previous = count
+          return stable
+        },
+        { timeout: 5000 },
+      )
+      .toBe(1)
+    expect(handle.electronApp.windows().length).toBe(windowsBefore)
+    const calls = await getConfirmCalls(handle)
+    expect(calls).toHaveLength(1)
     expect(calls[0].message).toContain('unsaved changes')
   })
 })

@@ -326,8 +326,8 @@ export const en = {
   'tab.list': 'Open documents',
   'tab.untitled': 'Untitled',
   // ADR-0041: the unpinned tab is shown in italics; these suffixes are for tooltip/ARIA only.
-  'tab.previewTooltip': ' (unpinned)',
-  'tab.previewAria': ', unpinned',
+  'tab.unpinnedTooltip': ' (unpinned)',
+  'tab.unpinnedAria': ', unpinned',
   'tab.pin': 'Pin',
   'tab.close': 'Close',
   'tab.closeOthers': 'Close other tabs',

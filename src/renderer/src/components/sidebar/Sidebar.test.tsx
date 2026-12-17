@@ -6,6 +6,7 @@ import { TooltipProvider } from '../ui/tooltip'
 import { Sidebar } from './Sidebar'
 import { useUIStore } from '../../store/ui'
 import { useTabsStore } from '../../store/tabs'
+import * as workspaceSession from '../../lib/workspaceSession'
 import type { Document } from '../../types'
 
 import { t } from '../../i18n'
@@ -1219,6 +1220,7 @@ describe('Sidebar — current folder bar context menu', () => {
   it('disables close-workspace while exporting', async () => {
     useUIStore.getState().setExportOpen(true)
     mount()
+    expect(screen.getByTestId('close-workspace-btn')).toBeDisabled()
     fireEvent.contextMenu(screen.getByTestId('current-folder-bar'))
     expect(await screen.findByTestId('side-close-workspace')).toHaveAttribute(
       'aria-disabled',
@@ -1250,6 +1252,37 @@ describe('Sidebar — current folder bar context menu', () => {
     fireEvent.click(await screen.findByTestId('side-close-workspace'))
     await waitFor(() => expect(window.api.dialog.confirm).toHaveBeenCalled())
     await waitFor(() => expect(useUIStore.getState().workspaceRoot).toBeNull())
+  })
+
+  it('F15: both close-workspace entry points delegate to closeWorkspaceSession', async () => {
+    const spy = vi.spyOn(workspaceSession, 'closeWorkspaceSession').mockResolvedValue(true)
+    try {
+      mount()
+      fireEvent.click(screen.getByTestId('close-workspace-btn'))
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy.mock.calls[0][0]).toHaveProperty('t', expect.any(Function))
+
+      fireEvent.contextMenu(screen.getByTestId('current-folder-bar'))
+      fireEvent.click(await screen.findByTestId('side-close-workspace'))
+      expect(spy).toHaveBeenCalledTimes(2)
+      // The component no longer reads the global dirty flag or calls the store primitive.
+      expect(window.api.dialog.confirm).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('F15: a refused close leaves the sidebar state untouched', async () => {
+    const spy = vi.spyOn(workspaceSession, 'closeWorkspaceSession').mockResolvedValue(false)
+    useUIStore.getState().setWorkspaceRoot('/docs')
+    try {
+      mount()
+      fireEvent.click(screen.getByTestId('close-workspace-btn'))
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+      expect(useUIStore.getState().workspaceRoot).toBe('/docs')
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

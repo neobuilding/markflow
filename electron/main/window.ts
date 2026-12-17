@@ -148,9 +148,10 @@ export function createWindow(options: CreateWindowOptions = {}): void {
   // The safety net is DISARMED when the renderer sends app:quit-pending (it is actively
   // showing the unsaved-changes confirm box). Without that, a dirty workspace would
   // force-close 5s after the prompt opened, silently discarding the user's edits see
-  // the dirty-confirm regression. The renderer sends app:quit-pending synchronously
-  // from tryCloseWorkspace() before opening the async dialog, so there's no race
-  // between the prompt opening and the safety net firing.
+  // the dirty-confirm regression. The renderer sends app:quit-pending as soon as
+  // closeWorkspaceSession() accepts the request (and again on every refusal), before
+  // it queues behind another workspace operation or opens the async dialog, so there's
+  // no race between the prompt pending and the safety net firing.
   // `app:quit-pending` is registered ONCE in ./model/quitSignals (per sender → per-window
   // ctx) instead of once per window here; the old duplicate registration made N windows
   // disarm N safety nets.

@@ -1,6 +1,6 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { TooltipProvider } from './tooltip'
 import { TabBar } from './tab-bar'
 import { useTabsStore } from '../../store/tabs'
@@ -79,6 +79,8 @@ describe('TabBar (ADR-0040)', () => {
     expect(useTabsStore.getState().activeTabId).toBe('b')
     fireEvent.keyDown(screen.getByTestId('tab-bar'), { key: 'ArrowLeft' })
     expect(useTabsStore.getState().activeTabId).toBe('a')
+    fireEvent.keyDown(screen.getByTestId('tab-bar'), { key: 'ArrowRight' })
+    expect(useTabsStore.getState().activeTabId).toBe('b')
   })
 
   it('shows a dirty dot and closes a dirty tab after confirmation', async () => {
@@ -143,30 +145,149 @@ describe('TabBar (ADR-0040)', () => {
     expect(tabsApi.beginDrag).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'a' }), token)
   })
 
-  it('renders the preview tab with italic label, localized ARIA and Pin action', () => {
+  it('marks an external tab with a testable badge and a screen-reader label', () => {
+    useTabsStore.getState().openTab('doc-ext', {
+      title: 'outside.md',
+      tabId: 'ext',
+      external: true,
+    })
+    mount()
+    expect(screen.getByTestId('tab-external-badge')).toBeTruthy()
+    expect(screen.getByRole('tab').getAttribute('aria-label')).toContain('editor.externalBadge')
+  })
+
+  it('composes external and unpinned ARIA label with external state before the unpinned qualifier', () => {
+    useTabsStore.getState().openTab('doc-ext', {
+      title: 'outside.md',
+      tabId: 'ext',
+      external: true,
+      unpinned: true,
+    })
+    mount()
+    // Both glyphs are aria-hidden, so the root label is their only screen-reader announcement.
+    expect(screen.getByRole('tab').getAttribute('aria-label')).toBe(
+      'outside.md editor.externalBadge tab.unpinnedAria',
+    )
+  })
+
+  it('reorders to the dropped index without detaching even when the drop IPC is slow', async () => {
+    // Three tabs make the target index observable: dropping c on b must yield a,c,b, not
+    // a,b,c (no move / move-to-end) or c,a,b (always first).
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
+    useTabsStore.getState().openTab('doc-c', { title: 'C.md', tabId: 'c', activate: false })
+    mount()
+    let resolveDrop!: (result: 'same-window') => void
+    tabsApi.drop.mockImplementationOnce(
+      () => new Promise<'same-window'>((resolve) => (resolveDrop = resolve)),
+    )
+    const dataTransfer = {
+      setData: vi.fn(),
+      getData: vi.fn((type: string) =>
+        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'c' }) : '',
+      ),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    }
+    const tabs = screen.getAllByRole('tab')
+    fireEvent.dragStart(tabs[2], { dataTransfer })
+    fireEvent.drop(tabs[1], { dataTransfer })
+    fireEvent.dragEnd(tabs[2], { dataTransfer })
+    // The 50ms detach guard must have elapsed BEFORE the drop IPC resolves.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+    resolveDrop('same-window')
+    await vi.waitFor(() => expect(tabsApi.cancelDrag).toHaveBeenCalledWith('tok'))
+    // Releasing the token alone is not enough: same-window drop must actually reorder the strip.
+    expect(useTabsStore.getState().tabs.map((tab) => tab.id)).toEqual(['a', 'c', 'b'])
+    // Assert the user-visible order too: the rendered strip must match the store.
+    expect(
+      screen
+        .getAllByRole('tab')
+        .map((tab) => tab.querySelector('span[title]')?.getAttribute('title')),
+    ).toEqual(['A.md', 'C.md', 'B.md'])
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+  })
+
+  it('does not detach a same-window drop when a new drag starts during the 50ms guard', async () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
+    mount()
+    const makeTransfer = () => ({
+      setData: vi.fn(),
+      getData: vi.fn(() => ''),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    })
+    const tabs = screen.getAllByRole('tab')
+    const first = makeTransfer()
+    fireEvent.dragStart(tabs[0], { dataTransfer: first })
+    const firstToken = JSON.parse((first.setData as ReturnType<typeof vi.fn>).mock.calls[0][1])
+      .token as string
+    ;(first.getData as ReturnType<typeof vi.fn>).mockImplementation((type: string) =>
+      type === 'application/x-markflow-tab'
+        ? JSON.stringify({ token: firstToken, tabId: 'a' })
+        : '',
+    )
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer: first })
+    })
+    fireEvent.dragEnd(tabs[0], { dataTransfer: first })
+    // A second drag inside the grace period resets the shared flag: that must not turn the
+    // FIRST drag's already-handled same-window drop into a detach (component-level seam).
+    fireEvent.dragStart(tabs[1], { dataTransfer: makeTransfer() })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+    expect(tabsApi.cancelDrag).toHaveBeenCalledWith(firstToken)
+  })
+
+  it('cancels the drag when the drop IPC rejects, so no same-window detach is suppressed', async () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a' })
+    mount()
+    tabsApi.drop.mockRejectedValueOnce(new Error('ipc down'))
+    const dataTransfer = {
+      setData: vi.fn(),
+      getData: vi.fn((type: string) =>
+        type === 'application/x-markflow-tab' ? JSON.stringify({ token: 'tok', tabId: 'a' }) : '',
+      ),
+      types: ['application/x-markflow-tab'],
+      effectAllowed: 'none',
+    }
+    const tab = screen.getByRole('tab')
+    fireEvent.dragStart(tab, { dataTransfer })
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId('tab-bar'), { dataTransfer })
+    })
+    // A rejected drop must not leave the drag token un-cancelled: the 50ms detach guard is
+    // disarmed, and the token is released instead of lingering until its 5s TTL expires.
+    expect(tabsApi.cancelDrag).toHaveBeenCalledWith('tok')
+    expect(tabsApi.detach).not.toHaveBeenCalled()
+  })
+
+  it('renders the unpinned tab with italic label, localized ARIA and Pin action', () => {
     const id = useTabsStore
       .getState()
-      .openTab('doc-a', { title: 'A.md', tabId: 'a', preview: true })
+      .openTab('doc-a', { title: 'A.md', tabId: 'a', unpinned: true })
     mount()
     const tab = screen.getByRole('tab')
-    expect(tab.getAttribute('aria-label')).toContain('tab.previewAria')
+    expect(tab.getAttribute('aria-label')).toContain('tab.unpinnedAria')
     expect(tab.querySelector('.italic')?.textContent).toContain('A.md')
-    expect(tab.querySelector('[title]')?.getAttribute('title')).toContain('tab.previewTooltip')
+    expect(tab.querySelector('[title]')?.getAttribute('title')).toContain('tab.unpinnedTooltip')
     fireEvent.doubleClick(tab)
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     fireEvent.contextMenu(screen.getByRole('tab'))
     expect(screen.queryByTestId('tab-menu-pin')).toBeNull()
     expect(id).toBe('a')
   })
 
-  it('offers Pin only for the current preview and pins it from the menu', () => {
-    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a', preview: true })
+  it('offers Pin only for the current unpinned and pins it from the menu', () => {
+    useTabsStore.getState().openTab('doc-a', { title: 'A.md', tabId: 'a', unpinned: true })
     useTabsStore.getState().openTab('doc-b', { title: 'B.md', tabId: 'b', activate: false })
     mount()
     fireEvent.contextMenu(screen.getAllByRole('tab')[0])
     expect(screen.getByTestId('tab-menu-pin')).toBeTruthy()
     fireEvent.click(screen.getByTestId('tab-menu-pin'))
-    expect(useTabsStore.getState().previewTabId).toBeNull()
+    expect(useTabsStore.getState().unpinnedTabId).toBeNull()
     fireEvent.contextMenu(screen.getAllByRole('tab')[1])
     expect(screen.queryByTestId('tab-menu-pin')).toBeNull()
   })

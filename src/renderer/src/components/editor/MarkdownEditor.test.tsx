@@ -800,6 +800,15 @@ describe('editor position across tab switches', () => {
     await waitFor(() => expect(getView().state.doc.toString()).toBe(CONTENT['doc-b']))
     act(() => useUIStore.setState({ editorScrollTop: 0 }))
 
+    // jsdom reports no layout (scrollHeight === clientHeight === 0), so the restore cannot
+    // take the browser's one-frame fast path and instead burns all 20 "wait for the incoming
+    // document" retries (~770ms alone, >1s under parallel coverage load). Give the scroller
+    // a measurable range so the pending offset is consumed in the same two frames as in a
+    // real browser; without this the waitFor below races the retry loop and flakes.
+    const scroller = getView().scrollDOM
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 300 })
+
     act(() => useTabsStore.getState().activateTab('tab-a'))
     await waitFor(() => {
       expect(getView().state.doc.toString()).toBe(CONTENT['doc-a'])

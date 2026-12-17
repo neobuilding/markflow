@@ -51,7 +51,7 @@ export interface NavigationHistoryState {
   setCursor: (index: number) => void
   /** Remove the entry at `path` (used when a file no longer exists). */
   prune: (path: string) => void
-  /** Remove out-of-root `in-place` entries after a workspace switch (ADR-0040 §5.4). */
+  /** Remove out-of-root `in-place` entries after a workspace switch (ADR-0040 §3 decision 4). */
   pruneOutOfRoot: (root: string) => void
   reset: () => void
 }

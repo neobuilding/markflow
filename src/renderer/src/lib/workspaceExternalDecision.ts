@@ -24,7 +24,7 @@ export async function decideExternalFile(filePath: string): Promise<WorkspaceExt
       await window.api.app.openInNewWindow(filePath)
       break
     case 'keep-workspace':
-      await navigateToPath(filePath, { openMode: 'external-keep', preview: true })
+      await navigateToPath(filePath, { openMode: 'external-keep', unpinned: true })
       break
     case 'switch-workspace':
       // ADR-0042 §3: keep the source entry replayable across the root swap. Without this mark,

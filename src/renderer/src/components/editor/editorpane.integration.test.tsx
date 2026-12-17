@@ -185,8 +185,8 @@ describe('EditorPane-style editing across doc switches', () => {
     expect(ce(container)).toBe('true')
     expect(isReadonly(container)).toBe(false)
 
-    // Switch to B. Because setActiveDocumentId resets editable to false, editable goes true->false
-    // while switching. This is exactly the sequence the user reports as breaking editing.
+    // Switch to B: the harness hands down B's own read-only state. Per-tab editability means A
+    // keeps its mode while inactive; B has never been edited, so editable goes true->false here.
     await act(async () => {
       root.render(<Harness editable={false} activeDocumentId="b" content="# B" viewMode="split" />)
     })

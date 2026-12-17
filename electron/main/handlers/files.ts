@@ -16,6 +16,12 @@ export function registerFilesHandlers(io: DiskIO = nodeDiskIO): void {
   scopedHandleFor(ipcMain, 'files:resolve-paths', (_event, paths: string[]) => {
     const directories: string[] = []
     const markdownFiles = new Set<string>()
+    // The Markdown files the USER named, as opposed to the siblings this handler expands for the
+    // sidebar. ADR-0041 decision 8: a directory open imports files but opens no document tab,
+    // while a file the user picked must open in an editor. The renderer cannot tell the two apart
+    // from `directories` alone (a single file always contributes its parent directory), so the
+    // handler reports the explicit selection separately.
+    const explicitFiles = new Set<string>()
     for (const p of paths) {
       try {
         const absolute = resolve(p)
@@ -27,6 +33,7 @@ export function registerFilesHandlers(io: DiskIO = nodeDiskIO): void {
           // target). Filter by extension; non-markdown paths add nothing.
           const ext = absolute.slice(absolute.lastIndexOf('.')).toLowerCase()
           if (MD_EXTS.has(ext)) {
+            explicitFiles.add(absolute)
             markdownFiles.add(absolute)
             // When opening a single file, also import every .md file in its directory so the
             // sidebar shows sibling documents (not just the one currently open).
@@ -41,6 +48,6 @@ export function registerFilesHandlers(io: DiskIO = nodeDiskIO): void {
         // Skip paths we can't access
       }
     }
-    return { directories, markdownFiles: [...markdownFiles] }
+    return { directories, markdownFiles: [...markdownFiles], explicitFiles: [...explicitFiles] }
   })
 }

@@ -284,7 +284,7 @@ before its low-level lock exists and has evidence. Keep the higher-layer case wh
 still needs guarding; remove it only when it duplicates lower coverage, cannot be verified or
 guards behaviour that no longer exists. Never invent a replacement case just to keep a count.
 
-**Business combination matrix.** Enumerate requirement semantics (`pinned/preview`,
+**Business combination matrix.** Enumerate requirement semantics (`pinned/unpinned`,
 `clean/dirty`, `Cancel/Discard`, …), not viewport/OS/language permutations, which belong to a
 named environment. Fields: `ID | requirement/risk | dimensions and values | scenario
 (arrange → act) | observable expectation | layer | type | environment_if_any | notes | evidence`.

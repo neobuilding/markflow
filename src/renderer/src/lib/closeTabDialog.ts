@@ -4,7 +4,7 @@ import type { t } from '../i18n'
 /** The app's typed translator (narrow key union), imported from the i18n module. */
 type TFunction = typeof t
 
-// ADR-0040 §8.1: a pure options builder for the aggregate close-window prompt.
+// ADR-0040 §3 decision 6: a pure options builder for the aggregate close-window prompt.
 // `dialog.confirm` only supports {message, okText, cancelText}; buttons/defaultId/cancelId
 // are fixed in the main-process handler and are intentionally not part of this contract.
 

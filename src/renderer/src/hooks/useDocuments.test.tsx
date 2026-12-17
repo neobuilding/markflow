@@ -23,6 +23,10 @@ import {
 import { useUIStore } from '../store/ui'
 import { useTabsStore } from '../store/tabs'
 import { useNavigationHistory } from '../store/navigationHistory'
+import {
+  isWorkspaceOperationPending,
+  __resetWorkspaceTransactionForTests,
+} from '../lib/workspaceTransaction'
 
 // Initialise i18next: without it `t()` (used by the open-path dialogs) returns undefined.
 import '../i18n'
@@ -51,6 +55,23 @@ const doc = (id: string): Document => ({
   updatedAt: 1,
 })
 
+// A document that really lives at `filePath`: the imported document's path is the path that was
+// imported, which is what the open core matches a named file against.
+const docAt = (filePath: string): Document => ({
+  ...doc(filePath),
+  id: `doc:${filePath}`,
+  filePath,
+  title: filePath,
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 const api = {
   documents: {
     list: vi.fn(async () => [doc('1')]),
@@ -65,12 +86,18 @@ const api = {
     setEncoding: vi.fn(async (_id: string, _e: string): Promise<Document | null> => doc('1')),
     stat: vi.fn(async () => ({ size: 1, created: 1, modified: 1 })),
     import: vi.fn(async (_p: string): Promise<Document | null> => doc('imp')),
-    importMany: vi.fn(async (paths: string[]) => paths.map((p) => doc(p))),
+    importMany: vi.fn(async (paths: string[]) => paths.map((p) => docAt(p))),
     // Opening REPLACES the workspace (ADR-0023): one root, set in one call.
     setWorkspaceRoot: vi.fn(async (_root: string | null) => undefined),
   },
   files: {
-    resolvePaths: vi.fn(async (paths: string[]) => ({ directories: paths, markdownFiles: paths })),
+    // The handler also reports the files the user NAMED (`explicitFiles`); the default stub names
+    // none, so a test that opens a directory must not get a tab by accident.
+    resolvePaths: vi.fn(async (paths: string[]) => ({
+      directories: paths,
+      markdownFiles: paths,
+      explicitFiles: [] as string[],
+    })),
   },
   dialog: {
     // Used when several unrelated directories cannot converge on one root (D15), and to name
@@ -79,12 +106,26 @@ const api = {
   },
 }
 
+// Most open tests exercise directory handling: they name no file, so the real handler returns an
+// empty `explicitFiles`. Defaulting it here keeps each stub focused on the data it varies while
+// preserving the full bridge response shape (the F16 cases pass their own `explicitFiles`).
+const resolvePathsOnce = (value: {
+  directories: string[]
+  markdownFiles: string[]
+  explicitFiles?: string[]
+}) =>
+  api.files.resolvePaths.mockResolvedValueOnce({
+    ...value,
+    explicitFiles: value.explicitFiles ?? [],
+  })
+
 beforeEach(() => {
   vi.clearAllMocks()
   ;(window as unknown as { api: unknown }).api = api
   useUIStore.getState().setWorkspaceRoot(null)
   useUIStore.getState().setActiveDocumentId(null)
   useTabsStore.getState().reset()
+  __resetWorkspaceTransactionForTests()
 })
 
 describe('useDocuments — list query', () => {
@@ -320,18 +361,44 @@ describe('useOpenPaths', () => {
     expect(out).toBeNull()
   })
 
+  it('F14: holds the workspace transaction from resolvePaths through the open core', async () => {
+    const gate = deferred<{
+      directories: string[]
+      markdownFiles: string[]
+      explicitFiles: string[]
+    }>()
+    api.files.resolvePaths.mockImplementationOnce(() => gate.promise)
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    let opening!: Promise<unknown>
+    act(() => {
+      opening = result.current.mutateAsync(['/opened'])
+    })
+    await waitFor(() => expect(isWorkspaceOperationPending()).toBe(true))
+    gate.resolve({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+      explicitFiles: [],
+    })
+    await act(async () => {
+      await opening
+    })
+    expect(isWorkspaceOperationPending()).toBe(false)
+    expect(api.documents.importMany).toHaveBeenCalledWith(['/opened/a.md'])
+  })
+
   it('returns null when no markdown files are found', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({ directories: ['/d'], markdownFiles: [] })
+    resolvePathsOnce({ directories: ['/d'], markdownFiles: [] })
     const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
     let out: { folder: string; documentId?: string } | null = null
     await act(async () => {
       out = await result.current.mutateAsync(['/d'])
     })
     expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
   it('returns null when the batch import yields zero documents', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/d'],
       markdownFiles: ['/d/a.md'],
     })
@@ -342,12 +409,13 @@ describe('useOpenPaths', () => {
       out = await result.current.mutateAsync(['/d'])
     })
     expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
-  // Opening a workspace is a switch: unsaved edits live only in the editor buffer, so ask first
-  // (ADR-0023 — never discard silently).
+  // Opening a workspace replaces EVERY tab, so the discard guard must cover all dirty tabs
+  // (ADR-0040) before the main-process store is cleared.
   it('asks before discarding unsaved edits, then opens when confirmed', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/opened'],
       markdownFiles: ['/opened/a.md'],
     })
@@ -361,9 +429,32 @@ describe('useOpenPaths', () => {
     useUIStore.getState().setDirty(false)
   })
 
+  it('asks once for a dirty BACKGROUND tab and clears its draft on Discard', async () => {
+    resolvePathsOnce({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+    })
+    const background = useTabsStore.getState().openTab('background-doc', {
+      title: 'background.md',
+      activate: false,
+    })
+    useUIStore.getState().reportUnsavedBuffer('background-doc', '# background', 'background.md')
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    await act(async () => {
+      await result.current.mutateAsync(['/opened'])
+    })
+    expect(api.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect((api.dialog.confirm.mock.calls[0]?.[0] as { message: string }).message).toContain(
+      'background.md',
+    )
+    expect(useUIStore.getState().unsavedBuffers['background-doc']).toBeUndefined()
+    expect(useTabsStore.getState().tabs.some((tab) => tab.id === background)).toBe(false)
+    useUIStore.getState().setDirty(false)
+  })
+
   it('aborts the open when the user keeps their edits (nothing is imported)', async () => {
     api.dialog.confirm.mockResolvedValueOnce(false)
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/opened'],
       markdownFiles: ['/opened/a.md'],
     })
@@ -380,8 +471,38 @@ describe('useOpenPaths', () => {
     useUIStore.getState().setDirty(false)
   })
 
-  it('opens only the first imported file as a tab when a workspace is opened', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+  it('keeps a BACKGROUND dirty tab draft when the user cancels the workspace switch', async () => {
+    api.dialog.confirm.mockResolvedValueOnce(false)
+    resolvePathsOnce({
+      directories: ['/opened'],
+      markdownFiles: ['/opened/a.md'],
+    })
+    const background = useTabsStore.getState().openTab('background-doc', {
+      title: 'background.md',
+      activate: false,
+    })
+    useUIStore.getState().reportUnsavedBuffer('background-doc', '# background', 'background.md')
+    // The global dirty mirror is FALSE — the background tab is the only dirty one, so the
+    // aggregate prompt must be the thing that vetoes the workspace replacement.
+    useUIStore.getState().setDirty(false)
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    let out: unknown = 'unset'
+    await act(async () => {
+      out = await result.current.mutateAsync(['/opened'])
+    })
+    expect(api.dialog.confirm).toHaveBeenCalledTimes(1)
+    expect((api.dialog.confirm.mock.calls[0]?.[0] as { message: string }).message).toContain(
+      'background.md',
+    )
+    expect(out).toBeNull()
+    expect(isWorkspaceOperationPending()).toBe(false)
+    expect(api.documents.setWorkspaceRoot).not.toHaveBeenCalled()
+    expect(useUIStore.getState().unsavedBuffers['background-doc']?.content).toBe('# background')
+    expect(useTabsStore.getState().tabs.some((tab) => tab.id === background)).toBe(true)
+  })
+
+  it('F16: imports every file into the sidebar but creates no tab for a directory open', async () => {
+    resolvePathsOnce({
       directories: ['/opened'],
       markdownFiles: ['/opened/a.md', '/opened/b.md', '/opened/c.md'],
     })
@@ -394,15 +515,12 @@ describe('useOpenPaths', () => {
     await act(async () => {
       await result.current.mutateAsync(['/opened'])
     })
-    // The sidebar lists every file; opening a workspace must not turn every file into an editor tab.
-    expect(useTabsStore.getState().tabs).toHaveLength(1)
-    expect(useTabsStore.getState().tabs[0]).toMatchObject({
-      documentId: '/opened/a.md',
-      title: 'a.md',
-    })
+    expect(api.documents.importMany).toHaveBeenCalledTimes(1)
+    expect(useTabsStore.getState().tabs).toEqual([])
+    expect(useNavigationHistory.getState().entries).toEqual([])
   })
 
-  it('ADR-0042: records the first workspace document as the initial history entry', async () => {
+  it('F16: does NOT record an initial history entry for a directory open', async () => {
     useNavigationHistory.getState().reset()
     api.documents.importMany.mockResolvedValueOnce([
       { ...doc('/opened/first.md'), title: 'first.md' },
@@ -411,39 +529,104 @@ describe('useOpenPaths', () => {
     await act(async () => {
       await result.current.mutateAsync(['/opened'])
     })
-    const history = useNavigationHistory.getState()
-    expect(history.entries).toHaveLength(1)
-    expect(history.entries[0]).toMatchObject({
-      path: '/docs//opened/first.md.md',
-      title: 'first.md',
-    })
-    expect(history.entries[0].tabId).toBe(useTabsStore.getState().tabs[0].id)
-    expect(history.cursor).toBe(0)
+    expect(useNavigationHistory.getState().entries).toEqual([])
   })
 
-  it('imports the files, sets the active folder to the opened directory and activates the first doc', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+  it('sets the root before import, returns folder/note and leaves no active document', async () => {
+    resolvePathsOnce({
       directories: ['/opened'],
       markdownFiles: ['/opened/a.md', '/opened/b.md'],
     })
     const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
-    let out: { folder: string; documentId: string } | null = null
+    let out: { folder: string; note: string } | null = null
     await act(async () => {
       out = await result.current.mutateAsync(['/opened'])
     })
-    expect(out).toEqual({ folder: '/opened', documentId: '/opened/a.md', note: 'directory' })
+    expect(out).toEqual({ folder: '/opened', note: 'directory' })
     expect(useUIStore.getState().workspaceRoot).toBe('/opened')
-    expect(useUIStore.getState().activeDocumentId).toBe('/opened/a.md')
-    // The root is handed to the main process so it can be watched recursively — BEFORE the
-    // import, because setting it clears the store (ADR-0023).
-    expect(api.documents.setWorkspaceRoot).toHaveBeenCalledWith('/opened')
+    expect(useUIStore.getState().activeDocumentId).toBeNull()
     const rootOrder = api.documents.setWorkspaceRoot.mock.invocationCallOrder[0]
     const importOrder = api.documents.importMany.mock.invocationCallOrder[0]
     expect(rootOrder).toBeLessThan(importOrder)
   })
 
+  it('F16: opens every explicitly named file, last one unpinned', async () => {
+    // Production shape: the main handler expands a named file into its whole directory, so the
+    // DIRECTORY is always part of the answer; `explicitFiles` is what says which document the user
+    // named. Keying the tab rule on the directory instead is what emptied the editor before.
+    resolvePathsOnce({
+      directories: ['/only'],
+      markdownFiles: ['/only/a.md', '/only/b.md'],
+      explicitFiles: ['/only/a.md', '/only/b.md'],
+    })
+    api.documents.importMany.mockResolvedValueOnce([docAt('/only/a.md'), docAt('/only/b.md')])
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    await act(async () => {
+      await result.current.mutateAsync(['/only/a.md', '/only/b.md'])
+    })
+    const tabs = useTabsStore.getState().tabs
+    expect(tabs).toHaveLength(2)
+    expect(useTabsStore.getState().unpinnedTabId).toBe(tabs[1].id)
+    expect(useTabsStore.getState().activeTabId).toBe(tabs[1].id)
+    expect(useNavigationHistory.getState().entries).toHaveLength(2)
+  })
+
+  it('F16: opens the NAMED file, not the first imported sibling', async () => {
+    resolvePathsOnce({
+      directories: ['/dir'],
+      markdownFiles: ['/dir/sibling.md', '/dir/named.md'],
+      explicitFiles: ['/dir/named.md'],
+    })
+    api.documents.importMany.mockResolvedValueOnce([
+      docAt('/dir/sibling.md'),
+      docAt('/dir/named.md'),
+    ])
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    await act(async () => {
+      await result.current.mutateAsync(['/dir/named.md'])
+    })
+    const tabs = useTabsStore.getState().tabs
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0].documentId).toBe('doc:/dir/named.md')
+    expect(useUIStore.getState().activeDocumentId).toBe('doc:/dir/named.md')
+  })
+
+  it('F16: a directory open still creates no tab', async () => {
+    resolvePathsOnce({
+      directories: ['/dir'],
+      markdownFiles: ['/dir/a.md'],
+      explicitFiles: [],
+    })
+    api.documents.importMany.mockResolvedValueOnce([docAt('/dir/a.md')])
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    await act(async () => {
+      await result.current.mutateAsync(['/dir'])
+    })
+    expect(useTabsStore.getState().tabs).toEqual([])
+    expect(useNavigationHistory.getState().entries).toEqual([])
+  })
+
+  it('F16: an empty import still resets tabs/history under the new root', async () => {
+    useTabsStore.getState().openTab('old-doc', { title: 'old.md' })
+    useNavigationHistory.getState().push('/old.md', {})
+    resolvePathsOnce({
+      directories: ['/empty'],
+      markdownFiles: ['/empty/a.md'],
+    })
+    api.documents.importMany.mockResolvedValueOnce([])
+    const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
+    let out: unknown = 'unset'
+    await act(async () => {
+      out = await result.current.mutateAsync(['/empty'])
+    })
+    expect(out).toBeNull()
+    expect(useUIStore.getState().workspaceRoot).toBe('/empty')
+    expect(useTabsStore.getState().tabs).toEqual([])
+    expect(useNavigationHistory.getState().entries).toEqual([])
+  })
+
   it('uses the parent dir as the root when only a file is opened', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: [],
       markdownFiles: ['/only/file.md'],
     })
@@ -457,7 +640,7 @@ describe('useOpenPaths', () => {
   // Several directories now converge on their common ancestor instead of silently adopting the
   // first one (D15 — the old `directories[0]` bug, F21).
   it('converges several directories on their common ancestor', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/ws/a', '/ws/b'],
       markdownFiles: ['/ws/a/1.md', '/ws/b/2.md'],
     })
@@ -472,7 +655,7 @@ describe('useOpenPaths', () => {
   // be told what the new root is — the refusal sibling of this case lists its candidates.
   it('names the new root when several directories converge on their ancestor (D15)', async () => {
     useUIStore.getState().setDirty(false)
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/ws/a', '/ws/b'],
       markdownFiles: ['/ws/a/1.md', '/ws/b/2.md'],
     })
@@ -488,7 +671,7 @@ describe('useOpenPaths', () => {
   // Unrelated roots cannot be one workspace: refuse and leave the current one untouched, rather
   // than picking one and watching only it.
   it('refuses unrelated directories instead of silently picking one', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/one', '/two'],
       markdownFiles: ['/one/a.md', '/two/b.md'],
     })
@@ -503,7 +686,7 @@ describe('useOpenPaths', () => {
   })
 
   it('never imports a file that would sit outside the root (D20)', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/ws'],
       markdownFiles: ['/ws/in.md', '/elsewhere/out.md'],
     })
@@ -518,7 +701,7 @@ describe('useOpenPaths', () => {
   // scope the whole Search view and replace pipeline reason about, so proceeding with an unknown
   // root would be worse than failing.
   it('propagates a failure to set the root instead of opening half a workspace', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/opened'],
       markdownFiles: ['/opened/a.md'],
     })
@@ -526,10 +709,11 @@ describe('useOpenPaths', () => {
     const { result } = renderHook(() => useOpenPaths(), { wrapper: wrapper() })
     await expect(result.current.mutateAsync(['/opened'])).rejects.toThrow('ipc down')
     expect(api.documents.importMany).not.toHaveBeenCalled()
+    expect(isWorkspaceOperationPending()).toBe(false)
   })
 
   it('falls back to the file parent dir when no directory is resolved', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: [],
       markdownFiles: ['/only/file.md'],
     })
@@ -547,7 +731,7 @@ describe('useOpenPaths', () => {
 
 describe('useOpenFolder', () => {
   it('opens a folder by delegating to useOpenPaths', async () => {
-    api.files.resolvePaths.mockResolvedValueOnce({
+    resolvePathsOnce({
       directories: ['/folder'],
       markdownFiles: ['/folder/x.md'],
     })
@@ -610,39 +794,27 @@ describe('createDraft — the single New Draft action', () => {
     expect(api.documents.create).toHaveBeenCalledTimes(1)
   })
 
-  it('stands down when the unsaved-switch guard is declined', async () => {
-    useUIStore.getState().setActiveDocumentId('current')
+  it('keeps the outgoing document draft when creating a new draft', async () => {
+    const tabId = useTabsStore.getState().openTab('current', { title: 'Doc current' })
+    useTabsStore.getState().activateTab(tabId)
+    useUIStore.getState().reportUnsavedBuffer('current', '# kept', 'Renamed.md')
     useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(false as never)
     await act(async () => {
       await createDraft()
     })
-    expect(api.documents.create).not.toHaveBeenCalled()
-    expect(useUIStore.getState().activeDocumentId).toBe('current')
-  })
-
-  // Same transaction as `selectDocument`: the guard has just thrown the outgoing document's edits
-  // away, so the buffer holding them has to go too — otherwise search & replace keeps matching
-  // text the user explicitly discarded.
-  it('drops the discarded buffer of the outgoing document', async () => {
-    useUIStore.getState().setActiveDocumentId('current')
-    useUIStore.getState().reportUnsavedBuffer('current', '# discarded')
-    useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(true as never)
-    await act(async () => {
-      await createDraft()
+    expect(api.dialog.confirm).not.toHaveBeenCalled()
+    expect(api.documents.create).toHaveBeenCalledWith({ title: 'Untitled', memoryOnly: true })
+    expect(useTabsStore.getState().activeTabId).not.toBe(tabId)
+    expect(useTabsStore.getState().tabs.find((tab) => tab.id === tabId)?.documentId).toBe('current')
+    expect(useUIStore.getState().unsavedBuffers.current).toMatchObject({
+      content: '# kept',
+      title: 'Renamed.md',
     })
-    expect(api.dialog.confirm).toHaveBeenCalled()
-    expect(useUIStore.getState().activeDocumentId).toBe('new')
-    expect(useUIStore.getState().unsavedBuffers.current).toBeUndefined()
   })
 
-  // A document list refresh can clear the active id while the editor still reports dirty. The
-  // buffer cleanup must not turn that transient state into a thrown error.
   it('tolerates a dirty flag with no active document', async () => {
     useUIStore.getState().setActiveDocumentId(null)
     useUIStore.getState().setDirty(true)
-    api.dialog.confirm.mockResolvedValueOnce(true as never)
     await act(async () => {
       await createDraft()
     })

@@ -28,7 +28,7 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   ADR-0006). **New File…** (File menu, sidebar `+`, sidebar context menus) is filesystem-bound: it names and
   writes a real Markdown file into the **open folder**, so it is unavailable with no folder open, and it
   resolves the typed name through `resolveNewFileTarget` (ADR-0011).
-- **Read-only by default** — files open read-only to prevent accidental edits; toggle to Edit mode anytime.
+- **Read-only by default** — a never-edited document opens read-only; each tab keeps its own edit mode across switches (ADR-0029 §6).
 - **Renaming is a file operation, not an edit** — renaming from the sidebar is an inline, immediate on-disk
   move (`documents:rename-file`): it does **not** require Edit mode, does not switch the document into edit
   mode, and needs no save. It works on any listed file, not just the open one. (The **title bar /
@@ -83,24 +83,24 @@ React 19 + TypeScript 7 (strict) + Tailwind CSS 4, packaged via electron-builder
   execution point, so the new-window and cancel branches do not prompt. Non-Markdown local files and
   URI schemes retain the earlier Open / Copy / Cancel dialog (ADR-0038 §3.1.3).
 - **Tab (标签页)** — one open document in a window's tab strip, keyed by a stable `id` that survives
-  workspace re-import and cross-window moves; it owns a draft (body + title). All tabs in a window
-  share the window's workspace root, document store, and global navigation history (ADR-0040/0042).
+  workspace re-import and cross-window moves; it owns a draft (body + title) and its own edit mode,
+  mirrored into the UI store. All tabs share the workspace root, store, and navigation history (ADR-0040/0042).
 - **Tab editing position (标签编辑位置)** — the caret range and editor viewport offset remembered
   for a tab while another tab is active, so reactivation returns the reader to the same place. In
   split mode the rendered pane shows the same region as the editor; neither value is part of
   navigation history. An explicit jump (search hit, history replay) deliberately overrides the
   remembered viewport. Positions belonging to a closed or replaced document are discarded with it.
-- **Preview tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
-  new preview closes the previous one; editing it, double-clicking it, pinning it, or moving it makes
-  it non-preview. Rendered Markdown links open in this slot without pinning their source: an
-  unpinned source is replaced, a pinned source stays open and gains a new preview tab (ADR-0041).
-  _Avoid_: “临时标签页”, “预览标签页” (conflicts with the Markdown preview pane),
+- **Unpinned tab (未固定标签页)** — the single replaceable tab in a window's tab strip (ADR-0041). A
+  new unpinned open closes the previous one; editing it, double-clicking it, pinning it, or moving it
+  pins it. Rendered Markdown links open in this slot without pinning their source: an unpinned source
+  is replaced, a pinned source stays open and gains a new unpinned tab (ADR-0041).
+  _Avoid_: “临时标签页”, “预览标签页” / “preview tab” (conflicts with the Markdown preview pane),
   “unlocked tab”, “temporary tab”
-- **Pinned tab / non-preview tab (固定标签页)** — any tab that is not the window's preview slot; it
-  stays open until explicitly closed or moved. `Pin / 固定` here means only “make non-preview” and
-  is unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
-- **Preview slot (预览槽位)** — the per-window identity of the current preview tab. Pinned state is
-  derived from this slot, never stored independently on each tab (ADR-0041).
+- **Pinned tab (固定标签页)** — any tab that is not the window's unpinned slot; it stays open until
+  explicitly closed or moved. `Pin / 固定` here means only “make pinned / no longer unpinned” and is
+  unrelated to VS Code's separate sticky / UI Pin feature. _Avoid_: “locked tab”
+- **Unpinned slot (未固定槽位)** — the per-window identity of the current unpinned tab. Pinned state
+  is derived from this slot, never stored independently on each tab (ADR-0041).
 - **Tab handoff (标签页交接)** — the complete in-memory payload moved between windows on drag/drop:
   tab id, file path, draft body and title, edit state, and the moved tab's current history entry
   as the destination window's first global entry (ADR-0040/0042). A main drag-session token is
@@ -346,10 +346,10 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   (and writes no pending match) and returns focus to the editor. Side effects such as creating a
   document happen **after** the prompt. It exists because MarkFlow keeps one active document whose
   unsaved buffer lives only in the editor, so a switch would otherwise destroy it — VS Code needs no
-  such prompt because it keeps a dirty working copy per editor (ADR-0023 decision 9). The guard
-  governs **switching** and, since ADR-0029 §5, leaving edit mode for read-only while dirty (a
-  confirmed discard also reloads the file from disk); unsaved text still participates in search
-  (see **Dirty buffer snapshot**) and its document is skipped by cross-file replace.
+  such prompt because it keeps a dirty working copy per editor. Switching tabs no longer prompts
+  or forces read-only: each tab keeps its draft and edit mode (ADR-0040, ADR-0029 §6). Since ADR-0029
+  §5, leaving edit mode for read-only while dirty confirms a discard and reloads from disk; unsaved
+  text (see **Dirty buffer snapshot**) still participates in search and is skipped by cross-file replace.
   _See also_: **Search view**, **Global toolbar**.
 - **Search entry points (搜索入口)** — every entry must **name its own range** in its visible label or
   tooltip, because no two of them search the same thing:
@@ -465,9 +465,11 @@ title, revision }>` of unsaved text (title added in ADR-0040 so it survives tab 
   yes/no questions. It is a `dialog:confirm` IPC backed by `dialog.showMessageBox` (an app-modal dialog that
   returns focus to the window on close). Native `window.confirm` is **forbidden** for these prompts: it fires
   a WIN-BLUR on Windows that leaves the editor untypeable (see `docs/adr/0009-app-modal-dialogs.md`).
-- **tryCloseWorkspace (unified unsaved-close path)** — closing a single tab uses its own per-document
+- **closeWorkspaceSession (unified unsaved-close path)** — closing a single tab uses its own per-document
   prompt; closing the workspace or window uses **one aggregate prompt listing every dirty tab**
-  (ADR-0040; Cancel vetoes the whole close, no Save All). There is no application-level quit path:
+  (ADR-0040; Cancel vetoes the whole close, no Save All). Repeated close requests merge into that
+  same prompt instead of re-asking; the window-close adapter defers main's 5s watchdog on every
+  refusal and calls `allowQuit` only after the root teardown settles. There is no application-level quit path:
   closing a window prompts and closes **only that window** via the routed `app:request-quit` →
   `app:quit-pending` / `app:quit-allowed` handshake. Closing the last window quits the process on
   Windows/Linux but keeps it alive on macOS. When the OS terminates the app (macOS Dock Quit),
