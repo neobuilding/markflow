@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useUIStore } from '../../store/ui'
 import { useDocument } from '../../hooks/useDocuments'
 import { exportDocument, resolveTheme } from '../../lib/export'
@@ -28,6 +28,20 @@ type ThemeChoice = 'current' | 'light' | 'dark'
 
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 const RESIZE_DIRS: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
+
+// One drag session, owned by the element that captured the pointer. `el` and `pointerId` are part
+// of the interface because termination can arrive from a different event path than pointerdown:
+// CI 2026-12-20: a pointerup at y=-2.914 (outside the viewport) left the drag session alive;
+// the next SE drag was handled as a MOVE and slid the dialog to (vw-w, vh-h) instead of resizing.
+// startX/startY are the pointer position at pointerdown; rect is the geometry frozen at that same
+// moment and is the only baseline both the move and resize branches are allowed to read.
+type DragSession = {
+  pointerId: number
+  el: HTMLElement
+  startX: number
+  startY: number
+  rect: DialogRect
+} & ({ kind: 'move' } | { kind: 'resize'; dir: ResizeDir })
 const RESIZE_HANDLE_CLASS: Record<ResizeDir, string> = {
   n: 'top-0 left-2 right-2 h-2 cursor-ns-resize',
   s: 'bottom-0 left-2 right-2 h-2 cursor-ns-resize',
@@ -76,20 +90,7 @@ export function ExportDialog(): React.ReactElement {
   // centered layout (rect === null); the first interaction freezes its current geometry into `rect`.
   const contentRef = useRef<HTMLDivElement>(null)
   const [rect, setRect] = useState<DialogRect | null>(null)
-  const dragRef = useRef<
-    | { kind: 'move'; px: number; py: number; x: number; y: number; w: number; h: number }
-    | {
-        kind: 'resize'
-        dir: string
-        px: number
-        py: number
-        x: number
-        y: number
-        w: number
-        h: number
-      }
-    | null
-  >(null)
+  const dragRef = useRef<DragSession | null>(null)
   const MIN_W = 480
   // The pinned footer (options + actions) plus the fixed chrome (title bar, theme row, preview
   // caption) needs ~300px before the preview strip has anything left. Below this floor it would
@@ -124,70 +125,95 @@ export function ExportDialog(): React.ReactElement {
     return next
   }
 
-  const onHeaderPointerDown = (e: React.PointerEvent): void => {
-    if (e.button !== 0) return
-    const r = ensureRect()
-    dragRef.current = { kind: 'move', px: e.clientX, py: e.clientY, x: r.x, y: r.y, w: r.w, h: r.h }
+  const startDrag = (
+    e: React.PointerEvent,
+    kind: { kind: 'move' } | { kind: 'resize'; dir: ResizeDir },
+  ): void => {
+    dragRef.current = {
+      ...kind,
+      pointerId: e.pointerId,
+      el: e.currentTarget as HTMLElement,
+      startX: e.clientX,
+      startY: e.clientY,
+      rect: ensureRect(),
+    }
     e.preventDefault()
     ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
   }
-  const onResizePointerDown = (e: React.PointerEvent, dir: string): void => {
+  const onHeaderPointerDown = (e: React.PointerEvent): void => {
     if (e.button !== 0) return
-    const r = ensureRect()
-    dragRef.current = {
-      kind: 'resize',
-      dir,
-      px: e.clientX,
-      py: e.clientY,
-      x: r.x,
-      y: r.y,
-      w: r.w,
-      h: r.h,
-    }
-    e.preventDefault()
+    startDrag(e, { kind: 'move' })
+  }
+  const onResizePointerDown = (e: React.PointerEvent, dir: ResizeDir): void => {
+    if (e.button !== 0) return
     e.stopPropagation()
-    ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+    startDrag(e, { kind: 'resize', dir })
   }
   const onPointerMove = (e: React.PointerEvent): void => {
     const d = dragRef.current
-    if (!d) return
+    if (!d || e.pointerId !== d.pointerId) return
     const vw = window.innerWidth
     const vh = window.innerHeight
+    const { x: bx, y: by, w: bw, h: bh } = d.rect
     if (d.kind === 'move') {
-      const nx = Math.min(Math.max(0, d.x + (e.clientX - d.px)), vw - d.w)
-      const ny = Math.min(Math.max(0, d.y + (e.clientY - d.py)), vh - d.h)
-      setRect({ x: nx, y: ny, w: d.w, h: d.h })
+      const nx = Math.min(Math.max(0, bx + (e.clientX - d.startX)), vw - bw)
+      const ny = Math.min(Math.max(0, by + (e.clientY - d.startY)), vh - bh)
+      setRect({ x: nx, y: ny, w: bw, h: bh })
       return
     }
-    const dx = e.clientX - d.px
-    const dy = e.clientY - d.py
-    let x = d.x
-    let y = d.y
-    let w = d.w
-    let h = d.h
-    if (d.dir.includes('e')) w = d.w + dx
-    if (d.dir.includes('s')) h = d.h + dy
+    const dx = e.clientX - d.startX
+    const dy = e.clientY - d.startY
+    let x = bx
+    let y = by
+    let w = bw
+    let h = bh
+    if (d.dir.includes('e')) w = bw + dx
+    if (d.dir.includes('s')) h = bh + dy
     if (d.dir.includes('w')) {
-      w = d.w - dx
-      x = d.x + dx
+      w = bw - dx
+      x = bx + dx
     }
     if (d.dir.includes('n')) {
-      h = d.h - dy
-      y = d.y + dy
+      h = bh - dy
+      y = by + dy
     }
     // Clamp to the minimums, then keep the opposite edge fixed when the minimum is hit.
     w = Math.max(MIN_W, Math.min(w, vw - x))
     h = Math.max(MIN_H, Math.min(h, vh - y))
-    if (d.dir.includes('w')) x = d.x + d.w - w
-    if (d.dir.includes('n')) y = d.y + d.h - h
+    if (d.dir.includes('w')) x = bx + bw - w
+    if (d.dir.includes('n')) y = by + bh - h
     x = Math.min(Math.max(0, x), vw - w)
     y = Math.min(Math.max(0, y), vh - h)
     setRect({ x, y, w, h })
   }
-  const endDrag = (e: React.PointerEvent): void => {
+  // A drag ends on whichever termination signal arrives first, not only on a pointerup that hit
+  // the capturing element. Releasing capture here (from the session, not e.currentTarget) matters:
+  // if a window-level pointerup clears the state while a capture is still held, the NEXT pointerdown
+  // could still be retargeted to the old element and turn a resize into a move.
+  // The optional pointerId keeps a pointerup (or cancel) from a DIFFERENT pointer from ending an
+  // active session, on the element path and on the window fallback alike.
+  const endDrag = useCallback((pointerId?: number): void => {
+    const d = dragRef.current
+    if (!d || (pointerId !== undefined && pointerId !== d.pointerId)) return
     dragRef.current = null
-    const el = e.currentTarget as HTMLElement
-    if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId)
+    if (d.el.hasPointerCapture?.(d.pointerId)) d.el.releasePointerCapture(d.pointerId)
+  }, [])
+
+  useEffect(() => {
+    // window is the last hop of every pointerup, so this fallback cannot be bypassed by hit
+    // testing. CI measured such an event at y=-2.914 (outside the viewport) leaving the move
+    // session alive; the next SE pointerdown then slid the dialog to (vw-w, vh-h).
+    const onWindowPointerUp = (e: PointerEvent): void => endDrag(e.pointerId)
+    window.addEventListener('pointerup', onWindowPointerUp)
+    return () => window.removeEventListener('pointerup', onWindowPointerUp)
+  }, [endDrag])
+
+  // Nine pointer-owning elements (header + 8 handles) share one termination interface.
+  // lostpointercapture also fires after a normal pointerup, when dragRef is already null (no-op).
+  const dragEndHandlers = {
+    onPointerUp: (e: React.PointerEvent) => endDrag(e.pointerId),
+    onPointerCancel: (e: React.PointerEvent) => endDrag(e.pointerId),
+    onLostPointerCapture: (e: React.PointerEvent) => endDrag(e.pointerId),
   }
   // Keyboard parity: arrow keys move (title bar) or resize (handles) the dialog.
   const onHeaderKeyDown = (e: React.KeyboardEvent): void => {
@@ -419,8 +445,7 @@ export function ExportDialog(): React.ReactElement {
           aria-label={t('export.dragHandle')}
           onPointerDown={onHeaderPointerDown}
           onPointerMove={onPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
+          {...dragEndHandlers}
           onKeyDown={onHeaderKeyDown}
         >
           <DialogTitle>{t('export.title')}</DialogTitle>
@@ -597,8 +622,7 @@ export function ExportDialog(): React.ReactElement {
             tabIndex={0}
             onPointerDown={(e) => onResizePointerDown(e, dir)}
             onPointerMove={onPointerMove}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
+            {...dragEndHandlers}
             onKeyDown={(e) => onResizeKeyDown(e, dir)}
             className={`absolute touch-none focus-ring ${RESIZE_HANDLE_CLASS[dir]}`}
           />

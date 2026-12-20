@@ -597,6 +597,101 @@ describe('ExportDialog — keyboard window operations (R4)', () => {
   })
 })
 
+// CI failure 2026-12-20 (shard 2/4): the title-bar drag ended at y=-2.914, outside the viewport.
+// The next pointerdown on the SE handle was still handled as a MOVE, so the dialog slid to
+// (vw-w, vh-h) = (81.9219, 92.1719) instead of growing. These are state-machine locks, not
+// pointer-path or layout assertions: jsdom cannot model hit testing or pointer capture, so the
+// invariant is checked by sending a pointermove WITHOUT a new pointerdown after each termination
+// signal — a live drag would move the dialog, a terminated one must ignore it.
+describe('ExportDialog — drag termination signals (R4)', () => {
+  async function beginMove(): Promise<{ dialog: HTMLElement; header: HTMLElement }> {
+    const { dialog, header } = await openDialogWithBox()
+    fireEvent.pointerDown(header, { button: 0, pointerId: 1, clientX: 120, clientY: 100 })
+    fireEvent.pointerMove(header, { pointerId: 1, clientX: 150, clientY: 110 })
+    expect(dialog.style.left, 'the move really started').toBe('130px')
+    return { dialog, header }
+  }
+
+  async function expectTerminated(terminate: (header: HTMLElement) => void): Promise<void> {
+    const { dialog, header } = await beginMove()
+    terminate(header)
+    fireEvent.pointerMove(header, { pointerId: 1, clientX: 300, clientY: 200 })
+    expect(dialog.style.left, 'a stale drag must not move the dialog').toBe('130px')
+
+    // A subsequent real interaction must still work: only the old session was ended.
+    const se = screen.getByTestId('export-dialog-resize-se')
+    fireEvent.pointerDown(se, { button: 0, pointerId: 1, clientX: 740, clientY: 500 })
+    fireEvent.pointerMove(se, { pointerId: 1, clientX: 770, clientY: 520 })
+    expect(dialog.style.width, 'a fresh resize must still grow').toBe('702px')
+    expect(dialog.style.left, 'a resize must not move the dialog').toBe('130px')
+  }
+
+  it('ends the drag on pointerup on the owning element', async () => {
+    await expectTerminated((header) => fireEvent.pointerUp(header, { pointerId: 1 }))
+  })
+
+  it('ends the drag on pointercancel', async () => {
+    await expectTerminated((header) => fireEvent.pointerCancel(header, { pointerId: 1 }))
+  })
+
+  it('ends the drag when the owning element loses pointer capture', async () => {
+    await expectTerminated((header) => fireEvent.lostPointerCapture(header, { pointerId: 1 }))
+  })
+
+  it('ends the drag on a window-level pointerup the owning element never saw', async () => {
+    await expectTerminated(() => fireEvent.pointerUp(document.body, { pointerId: 1 }))
+  })
+
+  it('ignores pointer events from another pointer while a drag is active', async () => {
+    const { dialog, header } = await beginMove()
+    fireEvent.pointerUp(document.body, { pointerId: 2 })
+    fireEvent.pointerUp(header, { pointerId: 2 })
+    fireEvent.pointerMove(header, { pointerId: 2, clientX: 400, clientY: 250 })
+    fireEvent.pointerMove(header, { pointerId: 1, clientX: 300, clientY: 200 })
+    expect(dialog.style.left, 'another pointer must not end or move this drag').toBe('280px')
+  })
+
+  it('releases capture from the session element, not the event target', async () => {
+    // jsdom has no Pointer Capture API, so stub only the three methods the session touches. The
+    // observable contract is that a window-level pointerup releases the element that captured.
+    const setPointerCapture = vi.fn()
+    const releasePointerCapture = vi.fn()
+    const names = ['setPointerCapture', 'hasPointerCapture', 'releasePointerCapture'] as const
+    const original = names.map((name) =>
+      Object.getOwnPropertyDescriptor(HTMLElement.prototype, name),
+    )
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+      configurable: true,
+      value: setPointerCapture,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', {
+      configurable: true,
+      value: () => true,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', {
+      configurable: true,
+      value: releasePointerCapture,
+    })
+    try {
+      const { header } = await beginMove()
+      expect(
+        setPointerCapture,
+        'the header captured the pointer on pointerdown',
+      ).toHaveBeenCalledWith(1)
+      fireEvent.pointerUp(document.body, { pointerId: 1 })
+      expect(releasePointerCapture).toHaveBeenCalledWith(1)
+      expect(releasePointerCapture.mock.instances[0], 'the captured element is released').toBe(
+        header,
+      )
+    } finally {
+      names.forEach((name, i) => {
+        if (original[i]) Object.defineProperty(HTMLElement.prototype, name, original[i]!)
+        else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name]
+      })
+    }
+  })
+})
+
 // The geometry reset belongs to OPENING the dialog, not to every document-detail refresh: a
 // fresh `doc` object with the same id must not re-center a window the user positioned.
 describe('ExportDialog — geometry reset scope (R4)', () => {
