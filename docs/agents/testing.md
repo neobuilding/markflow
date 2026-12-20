@@ -319,11 +319,14 @@ case stops exercising pointer capture — it would pass while the real interacti
 `ExportDialog.tsx` already records this as the R4 teleport flake.
 
 **Layer split.** State-only invariants belong in the unit layer: `ExportDialog.test.tsx` proves
-that a fresh document object with the same id does not re-center a dialog the user positioned. The
-e2e case owns only the real pointer path (drag, resize, keyboard parity). When its geometry
-assertions fail it attaches viewport size, the dialog's inline style and pointer-event counters as
-a JSON artifact, and removes its page-level listeners in `finally` because the spec reuses one
-Electron page across cases.
+that a fresh document object with the same id does not re-center a dialog the user positioned, and
+locks the drag-session state machine (each termination signal ends the session; a fresh session
+still works). Those are state-machine locks, NOT pointer-path or layout assertions: jsdom has no
+native hit testing or Pointer Capture implementation, so one case stubs only the capture methods to
+assert which element is released. The e2e case owns the real pointer path (drag, resize,
+keyboard parity). When its geometry assertions fail it attaches viewport size, the dialog's inline
+style, pointer-event counters and termination signals as a JSON artifact, and removes its page-level
+listeners in `finally` because the spec reuses one Electron page across cases.
 
 ### Export dialog geometry: one token set, two layers (R4)
 
@@ -341,8 +344,12 @@ timing dependence. That rejection is recorded in the production comment.
 Layer split, following "Choosing the test layer" above:
 
 - **Unit** — the pure token→rect mapping at standard / capped / narrow viewports, the rendered CSS
-  values, the zero-box fallback (jsdom's zero rect is the REAL input, not a stubbed answer), and
-  the `pointermove` clamp that must keep the centred rect instead of `MIN_W × MIN_H` at `(0,0)`.
+  values, the zero-box fallback (jsdom's zero rect is the REAL input, not a stubbed answer), the
+  `pointermove` clamp that must keep the centred rect instead of `MIN_W × MIN_H` at `(0,0)`, and
+  the drag-session state machine: `pointerup`, `pointercancel`, `lostpointercapture` and a
+  window-level `pointerup` each end a session (on both the element and window paths), a different
+  `pointerId` neither ends nor moves an active session, and capture is released from the session's
+  element rather than from the event target.
 - **E2E** — only real pointer paths: a bare edge click, a west drag, and reopening after a move.
   Both sides of a comparison wait for the committed frame (`waitForCentredGeometry` /
   `waitForFrozenGeometry`, which poll the inline style), so an early `boundingBox()` cannot
@@ -363,6 +370,26 @@ Layer split, following "Choosing the test layer" above:
   dialog grew while its right edge stayed pinned"), never an exact delivered delta and never a
   raw floating-point box compared with `>`. Mutation evidence: forcing a 15px delivery turned the
   old assertion RED with the exact reported numbers and the new one GREEN.
+
+  A third, independent trap is **termination outside the viewport**. CI 2026-12-20 (shard 2/4,
+  `playwright-report-app-2`): the title-bar drag ended at `(392, -2.914)`; `pointerCounts` were
+  `down:2, move:16, up:2`, yet the following SE drag was handled as a MOVE and slid the dialog to
+  `(vw-w, vh-h) = (81.9219, 92.1719)` with width/height unchanged. Pointer events had NOT been
+  lost — the drag session was still live when the SE drag began (a retargeted pointerdown is the
+  consistent explanation, but no handler-level trace proves it). The same shard passed on a re-run
+  and the PR build passed too: which element receives that out-of-viewport pointerup is timing
+  dependent, so the failure is a flake, not a regression from the slugger PR.
+  Therefore: keep the STANDARD automation gesture inside the viewport (start the header drag at its
+  vertical midpoint, still leaving the 16px handle so capture stays exercised) — replaying the
+  flaky gesture in e2e would reintroduce the platform dependence; instead lock the out-of-viewport
+  termination at the component layer with a synthetic window `pointerup`. Production must terminate
+  a drag on `pointerup` / `pointercancel` / `lostpointercapture` / window-level `pointerup` and
+  release capture from the session, not from `e.currentTarget`; and a SE resize must be asserted to
+  keep the position, not only to grow. Measured 2026-12-20: with the old implementation the
+  `lostpointercapture` and window-`pointerup` cases failed with `expected '280px' to be '130px'`;
+  after the fix the file is 41/41 GREEN. CI's geometry JSON is the production-side evidence.
+  This note belongs here rather than in a new ADR: it extends the existing R4 flake catalogue, and
+  the fix is not an architectural decision that a future reader needs a record to reverse.
 
 Mutation evidence (measured, not inferred): replacing the zero-size guard with a plain `b` turns
 `ExportDialog — unmeasurable geometry` RED in both cases (`expected +0 to be close to 942.08`,

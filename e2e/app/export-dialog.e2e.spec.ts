@@ -113,16 +113,32 @@ async function closeDialog(page: Page, dialog: Locator) {
 async function installPointerCounters(page: Page): Promise<void> {
   await page.evaluate(() => {
     const w = window as any
-    w.__r4Pointers = { down: 0, move: 0, up: 0 }
+    // cancel / lostCapture distinguish "the drag ended" from "the pointerup never reached the
+    // owning element" — the CI 2026-12-20 failure had up:2 but still left a live move session.
+    w.__r4Pointers = {
+      down: 0,
+      move: 0,
+      up: 0,
+      cancel: 0,
+      lostCapture: 0,
+      lastDownTarget: null as string | null,
+    }
     w.__r4Handlers = {
-      pointerdown: () => {
+      pointerdown: (e: PointerEvent) => {
         w.__r4Pointers.down += 1
+        w.__r4Pointers.lastDownTarget = (e.target as HTMLElement)?.dataset?.testid ?? null
       },
       pointermove: () => {
         w.__r4Pointers.move += 1
       },
       pointerup: () => {
         w.__r4Pointers.up += 1
+      },
+      pointercancel: () => {
+        w.__r4Pointers.cancel += 1
+      },
+      lostpointercapture: () => {
+        w.__r4Pointers.lostCapture += 1
       },
     }
     for (const [name, handler] of Object.entries(w.__r4Handlers)) {
@@ -346,6 +362,9 @@ test.describe('export dialog', () => {
     const { dialog } = await openExportPreview(page)
     const surface = dialog
     const header = dialog.getByTestId('export-dialog-header')
+    // One read shape for every geometry poll, so the position and size invariants cannot drift.
+    const readBox = async () =>
+      (await surface.boundingBox()) ?? { x: -1e6, y: -1e6, width: 0, height: 0 }
 
     // Count pointer events for the failure artifact below; cleared in `finally`.
     await installPointerCounters(page)
@@ -357,7 +376,11 @@ test.describe('export dialog', () => {
       // header, so the dialog should follow.
       const hb = (await header.boundingBox())!
       const sx = hb.x + hb.width / 2
-      const sy = hb.y + 10
+      // End the drag INSIDE the viewport. Starting at hb.y+10 put the release at y=-2.914 on CI;
+      // a pointerup outside the viewport can bypass the capturing element, leaving a live move
+      // session that turns the following SE pointerdown into another move. Mid-header still
+      // leaves the 16px handle region, so pointer capture stays under test (no distance lifted).
+      const sy = hb.y + hb.height / 2
       await page.mouse.move(sx, sy)
       await page.mouse.down()
       await page.mouse.move(sx - 120, sy - 60, { steps: 6 })
@@ -371,10 +394,10 @@ test.describe('export dialog', () => {
       const expectedX = Math.max(0, before.x - 120)
       const expectedY = Math.max(0, before.y - 60)
       await expect
-        .poll(async () => Math.abs(((await surface.boundingBox())?.x ?? -1e6) - expectedX))
+        .poll(async () => Math.abs((await readBox()).x - expectedX))
         .toBeLessThanOrEqual(2)
       await expect
-        .poll(async () => Math.abs(((await surface.boundingBox())?.y ?? -1e6) - expectedY))
+        .poll(async () => Math.abs((await readBox()).y - expectedY))
         .toBeLessThanOrEqual(2)
 
       const moved = (await surface.boundingBox())!
@@ -398,11 +421,20 @@ test.describe('export dialog', () => {
         // Integer deltas, not raw sub-pixel boxes: the assertion is "the SE corner grew the
         // dialog", never "it exceeded a floating-point baseline by an unspecified fraction".
         await expect
-          .poll(async () => Math.round(((await surface.boundingBox())?.width ?? 0) - moved.width))
+          .poll(async () => Math.round((await readBox()).width - moved.width))
           .toBeGreaterThan(0)
         await expect
-          .poll(async () => Math.round(((await surface.boundingBox())?.height ?? 0) - moved.height))
+          .poll(async () => Math.round((await readBox()).height - moved.height))
           .toBeGreaterThan(0)
+        // A resize keeps the opposite edges pinned. CI 2026-12-20 slid the dialog to (vw-w,
+        // vh-h) instead — the SE drag was still a move — while width/height stayed unchanged.
+        // Asserting position too makes the next occurrence say "moved, not resized" directly.
+        await expect
+          .poll(async () => Math.abs((await readBox()).x - moved.x))
+          .toBeLessThanOrEqual(2)
+        await expect
+          .poll(async () => Math.abs((await readBox()).y - moved.y))
+          .toBeLessThanOrEqual(2)
       } catch (error) {
         await attachGeometryDiagnostics(page, test.info(), 'export-dialog', { moved })
         throw error

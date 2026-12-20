@@ -1,3 +1,5 @@
+import { includeIgnoreFile } from 'eslint/config'
+import { fileURLToPath } from 'node:url'
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
 import reactHooks from 'eslint-plugin-react-hooks'
@@ -6,27 +8,20 @@ import globals from 'globals'
 import prettier from 'eslint-config-prettier'
 
 export default tseslint.config(
+  // Single source of truth for generated/local artifacts: flat config does not autoload
+  // `.gitignore`, but ESLint 10's `includeIgnoreFile` imports it explicitly. Resolving via
+  // `import.meta.url` keeps the path correct regardless of the caller's cwd. This covers
+  // coverage/, reports/, playwright artifacts and `*.local` evidence (e.g. docs.local) without
+  // duplicating the patterns here — duplication is what let the CI artifact break `eslint .`.
+  includeIgnoreFile(fileURLToPath(new URL('.gitignore', import.meta.url))),
   {
     ignores: [
+      // Lint-only ignores, deliberately NOT in `.gitignore`: `out/` is a local TS output absent
+      // from `.gitignore`; declaration files are generated or ambient (shims for untyped packages)
+      // with no code to judge. Everything else — including `*.config.ts` (vite / vitest /
+      // playwright / postcss) and `*.config.cjs` — is linted: those files used to be ignored here
+      // and were then covered by NO gate at all.
       'out',
-      'dist',
-      '**/dist',
-      'release',
-      'node_modules',
-      'coverage',
-      // Generated test/CI artifacts (see `.gitignore`). ESLint's flat config does NOT read
-      // `.gitignore` automatically, so these must be listed here too or `eslint .` will lint
-      // minified third-party bundles (e.g. the CodeMirror trace asset under
-      // `playwright-report/trace/assets/`) and emit hundreds of false `no-undef`/
-      // `no-unused-expressions` errors from code we don't own.
-      'playwright-report',
-      'test-results',
-      'reports',
-      '.playwright',
-      // Declaration files are generated or ambient (shims for untyped packages); there is no
-      // code to judge. Everything else — including `*.config.ts` (vite / vitest / playwright /
-      // postcss) and `*.config.cjs` — is linted: those files used to be ignored here and were
-      // then covered by NO gate at all.
       '**/*.d.ts',
       'electron/main/jschardet-ultra.d.ts',
     ],
