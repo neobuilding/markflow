@@ -159,7 +159,21 @@ describe('resolvePreviewLink', () => {
   it('turns a fragment-only href into an in-preview anchor', () => {
     expect(resolvePreviewLink('#my%20heading', '/n/index.md')).toEqual({
       kind: 'anchor',
-      id: 'my heading',
+      id: 'my-heading',
+    })
+  })
+
+  it('normalizes an anchor fragment with the same rule as heading ids', () => {
+    // Click side and render side share slugifyHeading (headingSlug.ts). The exact comparison
+    // against a heading id happens in MarkdownPreview; here we lock that the fragment is put
+    // into the same space: percent-decoded, lowercased, punctuation stripped.
+    expect(resolvePreviewLink('#Foo_Bar', '/n/index.md')).toEqual({
+      kind: 'anchor',
+      id: 'foo_bar',
+    })
+    expect(resolvePreviewLink('#第一部分：速查手册', '/n/index.md')).toEqual({
+      kind: 'anchor',
+      id: '第一部分速查手册',
     })
   })
 

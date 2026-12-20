@@ -6,6 +6,27 @@ lang: zh-CN
 
 > 这是一个通用的 Markdown 演示文档，覆盖常见的 Markdown 语法、GFM 扩展与图表功能，可用于测试任何 Markdown 渲染工具的输出是否符合预期。
 
+- [Markdown 功能演示](#markdown-功能演示)
+  - [📊 表格支持](#-表格支持)
+  - [✅ 任务列表](#-任务列表)
+  - [📐 数学公式](#-数学公式)
+  - [🔷 Mermaid 流程图](#-mermaid-流程图)
+  - [🔷 Mermaid 时序图](#-mermaid-时序图)
+  - [🔷 Mermaid 甘特图](#-mermaid-甘特图)
+  - [🔷 Mermaid 饼图](#-mermaid-饼图)
+  - [💻 代码高亮演示](#-代码高亮演示)
+    - [Python](#python)
+    - [JavaScript](#javascript)
+    - [SQL](#sql)
+    - [Shell](#shell)
+  - [📝 引用块](#-引用块)
+    - [多层嵌套引用](#多层嵌套引用)
+  - [🎯 提示块（Admonitions）](#-提示块admonitions)
+  - [📋 定义列表](#-定义列表)
+  - [🔗 缩写支持](#-缩写支持)
+  - [📸 图片](#-图片)
+    - [Happy Coding! 🎉](#happy-coding-)
+
 ---
 
 ## 📊 表格支持
@@ -59,9 +80,7 @@ c & d
 \begin{bmatrix}
 x \\
 y
-\end{bmatrix}
-=
-\begin{bmatrix}
+\end{bmatrix} = \begin{bmatrix}
 ax + by \\
 cx + dy
 \end{bmatrix}

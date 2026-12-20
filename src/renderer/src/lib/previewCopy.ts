@@ -20,8 +20,9 @@ import { hasUnresolvedDiagram } from './mermaidBake'
 // rich-text HTML the user pastes into Word / Confluence / Excel / Notion.
 // Phase 1 lists four internal markers: data-line, data-mermaid-slot, data-lang,
 // data-baked. A fifth is `tabindex`: markdown-it-anchor's defaults set `tabIndex: "-1"` on
-// EVERY heading (we call `md.use(anchor)` with no options), purely so permalink anchors can
-// take focus — author-invisible noise that would otherwise be pasted onto every heading.
+// EVERY heading (we override only `slugify`, leaving the default `tabIndex` in place), purely
+// so permalink anchors can take focus — author-invisible noise that would otherwise be pasted
+// onto every heading.
 // Verified against the real clipboard in e2e/clipboard/context-menu.e2e.spec.ts ("…lands a clean payload").
 // (data-mermaid-source was removed together with the "Copy diagram source" menu item,
 // so its attribute must not be reintroduced.)

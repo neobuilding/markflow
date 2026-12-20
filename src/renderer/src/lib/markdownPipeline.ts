@@ -11,6 +11,7 @@ import taskLists from 'markdown-it-task-lists'
 import hljs from 'highlight.js'
 import katex from 'katex'
 import texmath from 'markdown-it-texmath'
+import { slugifyHeading } from './headingSlug'
 
 // `markdown-it` v15 ships its own types and exposes the instance type as a named export
 // (`type MarkdownIt`) while the default import is the constructor value only. Import the
@@ -91,9 +92,12 @@ md.validateLink = (url: string): boolean => {
 }
 
 // Heading anchor ids (for TOC / navigation; does not generate clickable permalinks).
-// `markdown-it-anchor` v9 types narrow `permalink` to a generator, but omitting the option
-// yields the same "no permalink" behavior we want, so we pass no options.
-md.use(anchor)
+// slugifyHeading is the SHARED rule: the preview click handler feeds link fragments through the
+// same function (see headingSlug.ts). A hand-written fragment may omit punctuation that the
+// heading TEXT keeps (e.g. the fullwidth colon); both sides still normalize to the same id.
+// markdown-it's default would percent-encode and keep the punctuation in the id, which could
+// never match the decoded fragment. `permalink` stays unset.
+md.use(anchor, { slugify: slugifyHeading })
 
 // Frontmatter stripping (discarded, not rendered into preview).
 md.use(frontMatter, () => {})

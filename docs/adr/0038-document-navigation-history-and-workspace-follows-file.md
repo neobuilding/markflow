@@ -78,6 +78,16 @@
 4. `#heading` / `#L10` in a Markdown link scroll the opened document; they do not create a separate
    navigation history entry.
 
+   - **4a.** Heading ids and in-document `#fragment` links share ONE normalization rule: the
+     `github-slugger` package (the same rule VS Code copies into its preview). Before this, the
+     renderer's default slugify percent-encoded the heading and kept the fullwidth colon while a
+     hand-written TOC fragment decoded to the colon-free form; the two never matched, and because
+     every click is intercepted (decision 1) the dead link failed silently. In-document fragments
+     keep the `preventDefault()` + `scrollIntoView()` path of decision 1 rather than native
+     navigation, since a native jump would resolve against the app-shell URL and risk the
+     whole-window navigation this ADR exists to prevent. The rule itself is the dependency's
+     concern; the rationale lives in `src/renderer/src/lib/headingSlug.ts`.
+
 ### 3.2 Workspace follows the active document
 
 5. Any document navigation whose target file's folder differs from `workspaceRoot` **replaces** the

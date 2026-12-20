@@ -23,6 +23,40 @@ describe('markdownPipeline — GFM', () => {
   })
 })
 
+describe('markdownPipeline — heading anchors', () => {
+  // The four headings behind the reported bug, each with its hand-written TOC fragment. The
+  // expected ids are literal (independent of the slug implementation) and mirror VS Code's
+  // githubSlugifier output. A hand-written link resolves only if render-side id and click-side
+  // fragment normalization land in the same space.
+  it.each([
+    ['第一部分：速查手册', '第一部分速查手册'],
+    ['第二部分：诊断过程实录', '第二部分诊断过程实录'],
+    ['第三部分：知识点循序渐进', '第三部分知识点循序渐进'],
+    ['第四部分：命令总表与常见误区', '第四部分命令总表与常见误区'],
+  ])('resolves the TOC link for "%s"', (heading, expectedId) => {
+    const { html } = render(`## ${heading}\n\n[go](#${expectedId})\n`, docId)
+    const headingId = html.match(/<h2[^>]*id="([^"]+)"/)?.[1]
+    const href = html.match(/<a href="([^"]+)"/)?.[1]
+    expect(headingId).toBe(expectedId)
+    expect(href).toBeDefined()
+    // Render-side check: the percent-encoded href decodes to the id the renderer produced.
+    // Click-side slugify is locked separately in previewLinkNavigation.test.ts / headingSlug.test.ts.
+    expect(decodeURIComponent(href!.slice(1))).toBe(headingId)
+  })
+
+  it('keeps underscores and strips punctuation so previously-working anchors do not regress', () => {
+    const { html } = render('## foo_bar\n\n## Node.js\n', docId)
+    expect(html).toContain('id="foo_bar"')
+    expect(html).toContain('id="nodejs"')
+  })
+
+  it('gives duplicate headings unique ids', () => {
+    const { html } = render('## Foo\n\n## Foo\n', docId)
+    expect(html).toContain('id="foo"')
+    expect(html).toContain('id="foo-1"')
+  })
+})
+
 describe('markdownPipeline — local file links (ADR-0038 §3.1.3)', () => {
   it('emits an anchor with href for a file:/// target', () => {
     const { html } = render('[d](file:///C:/docs/note.md)\n', docId)
@@ -76,6 +110,45 @@ describe('markdownPipeline — math (katex)', () => {
   it('renders bmatrix matrix as math', () => {
     const { html } = render('$\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}$\n', docId)
     expect(html).toContain('class="katex"')
+  })
+
+  // Both spellings ship in the demo docs. The lone `=` line is exactly the shape a setext
+  // heading parser misreads as an h1; texmath must consume the whole $$ block either way.
+  const matrixWithLoneEquals = String.raw`\begin{bmatrix}
+a & b \\
+c & d
+\end{bmatrix}
+\begin{bmatrix}
+x \\
+y
+\end{bmatrix}
+=
+\begin{bmatrix}
+ax + by \\
+cx + dy
+\end{bmatrix}`
+  const matrixWithJoinedEquals = String.raw`\begin{bmatrix}
+a & b \\
+c & d
+\end{bmatrix}
+\begin{bmatrix}
+x \\
+y
+\end{bmatrix} = \begin{bmatrix}
+ax + by \\
+cx + dy
+\end{bmatrix}`
+
+  it.each([
+    ['the = sits on its own line', matrixWithLoneEquals],
+    ['the = is joined to the adjacent matrix', matrixWithJoinedEquals],
+  ])('renders the three-matrix product as one display formula when %s', (_name, body) => {
+    const { html } = render(`$$\n${body}\n$$\n`, docId)
+    // MathML elements are a standard assertion target; KaTeX's internal HTML classes are not.
+    expect(html.match(/katex-display/g) ?? []).toHaveLength(1)
+    expect(html.match(/<mtable/g) ?? []).toHaveLength(3)
+    expect(html.match(/<mo>=<\/mo>/g) ?? []).toHaveLength(1)
+    expect(html).not.toContain('<h1')
   })
 
   it('does not render $x$ inside a fenced code block as math', () => {
