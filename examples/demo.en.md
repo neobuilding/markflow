@@ -6,6 +6,27 @@ lang: en
 
 > This is a general-purpose Markdown demo document covering common Markdown syntax, GFM extensions and diagram features. It can be used to verify whether any Markdown renderer produces the expected output.
 
+- [Markdown Feature Demo](#markdown-feature-demo)
+  - [📊 Table support](#-table-support)
+  - [✅ Task lists](#-task-lists)
+  - [📐 Math](#-math)
+  - [🔷 Mermaid flowchart](#-mermaid-flowchart)
+  - [🔷 Mermaid sequence diagram](#-mermaid-sequence-diagram)
+  - [🔷 Mermaid gantt](#-mermaid-gantt)
+  - [🔷 Mermaid pie](#-mermaid-pie)
+  - [💻 Code highlight demo](#-code-highlight-demo)
+    - [Python](#python)
+    - [JavaScript](#javascript)
+    - [SQL](#sql)
+    - [Shell](#shell)
+  - [📝 Blockquotes](#-blockquotes)
+    - [Multi-level nested quotes](#multi-level-nested-quotes)
+  - [🎯 Admonitions](#-admonitions)
+  - [📋 Definition lists](#-definition-lists)
+  - [🔗 Abbreviation support](#-abbreviation-support)
+  - [📸 Images](#-images)
+    - [Happy Coding! 🎉](#happy-coding-)
+
 ---
 
 ## 📊 Table support
@@ -59,9 +80,7 @@ c & d
 \begin{bmatrix}
 x \\
 y
-\end{bmatrix}
-=
-\begin{bmatrix}
+\end{bmatrix} = \begin{bmatrix}
 ax + by \\
 cx + dy
 \end{bmatrix}

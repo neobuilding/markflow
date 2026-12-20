@@ -319,6 +319,57 @@ test.describe('markdown link navigation', () => {
     expect(page.url()).toBe(urlBefore)
   })
 
+  test('clicking a Chinese TOC anchor scrolls the preview to its heading', async () => {
+    const { page } = handle
+    await waitForAppReady(page)
+
+    // A hand-written TOC with the exact shape from the reported document: the link fragment
+    // drops the fullwidth colon (U+FF1A), the heading keeps it. Long filler pushes the target
+    // below the fold so a successful scroll is observable via the article's scrollTop.
+    const filler = Array.from({ length: 30 }, (_, i) => `Filler paragraph ${i}.`).join('\n\n')
+    const content = [
+      '# Manual',
+      '',
+      '- [第一部分：速查手册](#第一部分速查手册)',
+      '',
+      filler,
+      '',
+      '## 第一部分：速查手册',
+      '',
+      'Target heading body.',
+    ].join('\n')
+    const indexFile = join(scratch, 'toc.md')
+    writeFileSync(indexFile, content, 'utf-8')
+    const id = await page.evaluate(async (f) => {
+      const doc = await window.api.documents.import(f)
+      if (!doc) throw new Error('toc fixture import failed')
+      return doc.id
+    }, indexFile)
+    await activate(page, id)
+
+    const article = page.locator('article.markdown-preview')
+    await expect(article).toBeVisible()
+    const heading = article.locator('h2', { hasText: '第一部分：速查手册' })
+    await expect(heading).toHaveCount(1)
+
+    // The rendered id must be the colon-free slug (render side) and the link href the encoded
+    // fragment (markdown-it). Both are the real DOM, not re-derived from the slug function.
+    await expect(heading).toHaveAttribute('id', '第一部分速查手册')
+    const link = article.locator('a[href^="#"]')
+    await expect(link).toHaveCount(1)
+
+    // The scroll container is the outer overflow-auto div (MarkdownPreview.tsx `scrollRef`), not
+    // the article itself which is the inert content root.
+    const scroller = article.locator('..')
+    const before = await scroller.evaluate((el) => el.scrollTop)
+    await link.click()
+
+    // scrollIntoView() is native; poll for the observable result — the heading comes into view
+    // and the actual scroll container moved from the top.
+    await expect(heading).toBeInViewport()
+    await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(before)
+  })
+
   test('a leading-slash link resolves against the workspace root', async () => {
     const { page } = handle
     mkdirSync(join(scratch, 'docs'), { recursive: true })

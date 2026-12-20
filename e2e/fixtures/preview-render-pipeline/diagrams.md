@@ -59,9 +59,7 @@ c & d
 \begin{bmatrix}
 x \\
 y
-\end{bmatrix}
-=
-\begin{bmatrix}
+\end{bmatrix} = \begin{bmatrix}
 ax + by \\
 cx + dy
 \end{bmatrix}

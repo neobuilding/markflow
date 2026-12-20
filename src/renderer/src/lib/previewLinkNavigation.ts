@@ -13,6 +13,7 @@
 // the WORKSPACE ROOT (VS Code semantics), never against location.href.
 import type { ExternalOpenChoice } from '../../../../shared/linkTypes'
 import { arePathsSame } from '../../../../shared/fileUtils'
+import { normalizeHeadingFragment } from './headingSlug'
 
 export type PreviewLinkTarget =
   | { kind: 'document'; path: string }
@@ -66,7 +67,11 @@ export function resolvePreviewLink(
   const raw = href.trim()
   if (!raw) return { kind: 'ignored' }
 
-  if (raw.startsWith('#')) return { kind: 'anchor', id: decodePathPart(raw.slice(1)) }
+  // An in-document fragment is matched against heading ids with `el.id === target.id` in
+  // MarkdownPreview, so it must go through the SAME normalization the renderer used to build the
+  // id (headingSlug.ts). Decoding alone leaves case/punctuation differences that silently kill
+  // the link — e.g. `#Foo_Bar` vs id `foo_bar`, or a fragment that still carries a fullwidth colon.
+  if (raw.startsWith('#')) return { kind: 'anchor', id: normalizeHeadingFragment(raw.slice(1)) }
 
   // A Windows drive path is an absolute LOCAL path, not a URL scheme (`C:` would be read as one).
   // markdown-it percent-escapes backslashes, so the href that reaches the DOM is `C:%5Cdir%5C…`;

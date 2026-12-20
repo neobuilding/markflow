@@ -955,4 +955,38 @@ describe('MarkdownPreview', () => {
     expect(errSpy).not.toHaveBeenCalledWith('[MarkFlow] Parse failed:', expect.anything())
     errSpy.mockRestore()
   })
+
+  // Click-side lock for the reported bug: the click is intercepted (preventDefault, ADR-0038
+  // §3.1 decision 1), so the link works only if the decoded + slugified fragment matches an
+  // element id and scrollIntoView runs on it. The parse result below FEEDS that path with the
+  // shapes the renderer produces (id without the fullwidth colon, percent-encoded href); the
+  // renderer's id generation itself is locked by markdownPipeline.test.ts, not by this stub.
+  it('scrolls to the heading when a Chinese anchor link is clicked', async () => {
+    const OriginalScrollIntoView = Element.prototype.scrollIntoView
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    ;(window as unknown as { api: unknown }).api = {
+      documents: { getWorkspaceRoot: vi.fn(async () => null) },
+    }
+    try {
+      ;(globalThis as any).__parseMarkdown = vi.fn(async (): Promise<RenderResult> => ({
+        html:
+          '<h2 id="第一部分速查手册">第一部分：速查手册</h2>' +
+          '<p><a href="#%E7%AC%AC%E4%B8%80%E9%83%A8%E5%88%86%E9%80%9F%E6%9F%A5%E6%89%8B%E5%86%8C">go</a></p>',
+        mermaid: [],
+      }))
+      const { container } = render(<MarkdownPreview content="toc" />)
+      const link = await screen.findByText('go')
+      await waitFor(() => expect(container.querySelector('h2')).toBeTruthy())
+
+      const evt = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      link.dispatchEvent(evt)
+      expect(evt.defaultPrevented).toBe(true)
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+      expect(scrollIntoView.mock.instances[0]).toBe(container.querySelector('h2'))
+    } finally {
+      Element.prototype.scrollIntoView = OriginalScrollIntoView
+      ;(window as unknown as { api: unknown }).api = undefined
+    }
+  })
 })
