@@ -55,9 +55,7 @@ export interface ReplaceDeps {
   getDocuments: () => Document[]
   getRoot: () => string | null
   getSession: () => number
-  /** Suppress the watcher echo for our own writes (`folderWatcher.markOwnWrite`). */
-  markOwnWrite: (filePath: string) => void
-  /** Reflect the new bytes back into the store, which the watcher echo will not do. */
+  /** Reflect the new bytes back into the store; the watcher echo then matches and is ignored. */
   applyToStore: (documentId: string, content: string) => void
 }
 
@@ -566,9 +564,8 @@ export async function applyReplace(
       })
       continue
     }
-    // Without this the watcher reports our own write as an external change and the app prompts to
-    // reload the file it just rewrote.
-    deps.markOwnWrite(file.filePath)
+    // Syncing the store is what suppresses the watcher echo: onFileChanged compares the
+    // decoded disk bytes against Document.content and skips identical content.
     deps.applyToStore(file.documentId, file.newText)
     before.push({
       filePath: file.filePath,
@@ -624,7 +621,6 @@ export async function undoLastReplace(deps: ReplaceDeps): Promise<ReplaceUndoOut
     }
     try {
       deps.io.writeFileAtomic(entry.filePath, entry.before)
-      deps.markOwnWrite(entry.filePath)
       deps.applyToStore(entry.documentId, iconv.decode(splitBom(entry.before).body, entry.encoding))
       restored += 1
     } catch {

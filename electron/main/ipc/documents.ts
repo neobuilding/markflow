@@ -11,7 +11,6 @@ import { scopedHandleFor } from '../model/ipcScope'
 // below stay pure orchestration and can be driven by an in-memory fake in tests.
 import { nodeDiskIO, type DirEntry, type DiskIO, type ReadHandle } from '../lib/disk-io'
 import {
-  markOwnWrite,
   startFolderWatching,
   stopFolderWatching,
   pauseFolderWatching,
@@ -225,18 +224,19 @@ export function detectEncoding(buf: Buffer): { enc: string; confidence: number }
   // so its result is always a safe, decisive pick return it directly
   return cjkSecondPass(sample, primary)
 }
-// Raw Buffer read -> detect encoding -> decode to string (with encoding metadata).
-export function readMarkdownText(
-  filePath: string,
-  io: DiskIO = nodeDiskIO,
-): {
-  text: string
-  encoding: string
-  confidence: number
-} {
-  const buf = io.readFile(filePath) // raw Buffer, no encoding specified
+export type DecodedMarkdown = { text: string; encoding: string; confidence: number }
+
+// Detect encoding -> decode to string (with encoding metadata). Split out from
+// readMarkdownText so watcher callbacks that already hold the raw bytes can decode
+// them without reading the file a second time.
+export function decodeMarkdownBuffer(buf: Buffer): DecodedMarkdown {
   const { enc, confidence } = detectEncoding(buf)
   return { text: iconv.decode(buf, enc), encoding: enc, confidence }
+}
+
+// Raw Buffer read -> detect encoding -> decode to string (with encoding metadata).
+export function readMarkdownText(filePath: string, io: DiskIO = nodeDiskIO): DecodedMarkdown {
+  return decodeMarkdownBuffer(io.readFile(filePath)) // raw Buffer, no encoding specified
 }
 
 export function countWords(text: string): number {
@@ -385,12 +385,34 @@ function notifyDocumentRefresh(id: string): void {
 }
 
 // A tracked document whose file had vanished and is back at the SAME path: it is no
-// longer missing. The content is deliberately left alone — an external CONTENT change is
-// `app:file-changed`'s job (it asks the user), not the watcher's to apply silently.
-function reviveDocument(existing: Document): void {
+// longer missing. A delete + recreate by another program can bring back different bytes,
+// so refresh the store and raise `app:file-changed` (which asks the active editor to
+// reload, protecting a dirty draft) instead of leaving the stale pre-deletion content.
+function reviveDocument(existing: Document, io: DiskIO): void {
   if (!existing.missing) return
-  storeUpdate(existing.id, { missing: false })
+  let text: string
+  let encoding: string
+  let confidence: number
+  try {
+    ;({ text, encoding, confidence } = readMarkdownText(existing.filePath, io))
+  } catch {
+    return
+  }
+  const contentChanged = text !== existing.content || encoding !== existing.encoding
+  storeUpdate(existing.id, {
+    missing: false,
+    ...(contentChanged
+      ? {
+          content: text,
+          wordCount: countWords(text),
+          encoding,
+          encodingConfidence: confidence,
+          updatedAt: Date.now(),
+        }
+      : {}),
+  })
   notifyDocumentRefresh(existing.id)
+  if (contentChanged) notifyFileChanged(existing.id, existing.filePath)
 }
 
 // Find the document an external rename should be folded back into.
@@ -429,6 +451,38 @@ function outsideWorkspaceRoot(filePath: string): boolean {
   return !isDirInFolder(filePath, root)
 }
 
+// Fold an external content change into the store. Without this the store keeps the bytes
+// from the last import/save: the renderer only reacts to `app:file-changed` for the ACTIVE
+// document, so any other document in an open workspace stays stale until reopened — and
+// opening it (or searching the workspace) reads the stale `Document.content` back.
+//
+// Own-write detection is CONTENT-BASED, not a time window: the store holds the exact text
+// we last wrote (or read), so a watcher echo whose decoded bytes match `existing.content`
+// is our own write (or a no-op external touch) and must not bump updatedAt or prompt to
+// reload. Unlike a fixed suppression window this cannot swallow a genuine external edit
+// that lands immediately after our own save. Returns null when nothing changed or the file
+// could not be read (e.g. an atomic save already replaced/removed it); the matching
+// unlink/add event handles that case.
+function syncChangedFile(existing: Document, filePath: string, io: DiskIO): Document | null {
+  let text: string
+  let encoding: string
+  let confidence: number
+  try {
+    ;({ text, encoding, confidence } = decodeMarkdownBuffer(io.readFile(filePath)))
+  } catch {
+    return null
+  }
+  if (text === existing.content) return null
+  return storeUpdate(existing.id, {
+    content: text,
+    wordCount: countWords(text),
+    encoding,
+    encodingConfidence: confidence,
+    updatedAt: Date.now(),
+    missing: false,
+  })
+}
+
 function syncAddedFile(filePath: string, io: DiskIO = nodeDiskIO): void {
   // D20 backstop: the watcher watches the single workspace root, but a link inside it can still
   // surface a path outside it. A root-external document has no relative path, which makes scope
@@ -436,7 +490,7 @@ function syncAddedFile(filePath: string, io: DiskIO = nodeDiskIO): void {
   if (outsideWorkspaceRoot(filePath)) return
   const tracked = storeGetByPath(filePath)
   if (tracked) {
-    reviveDocument(tracked)
+    reviveDocument(tracked, io)
     return
   }
   let text: string
@@ -606,8 +660,19 @@ export function registerDocumentHandlers(
     },
     onFileChanged: (filePath) => {
       const existing = storeGetByPath(filePath)
-      if (!existing) return
-      notifyFileChanged(existing.id, filePath)
+      if (!existing) {
+        // A `change` can arrive for a file we never saw `add` for (created during a
+        // watcher pause or the initial scan before import). Fold its current bytes into
+        // the store rather than dropping the event.
+        syncAddedFile(filePath, io)
+        return
+      }
+      // Refresh the store first so every reader sees the current bytes; the notification
+      // still lets the active editor protect an unsaved draft with the "reload?" prompt.
+      // syncChangedFile returns null when the decoded bytes match the store (own write echo).
+      const updated = syncChangedFile(existing, filePath, io)
+      if (!updated) return
+      notifyFileChanged(updated.id, filePath)
     },
     // A folder created or removed outside the app (Explorer, another editor, git…). The
     // tree lists folders, so it has to be told — and it is the PARENT that has to re-read
@@ -700,12 +765,9 @@ export function registerDocumentHandlers(
       } finally {
         io.closeFd(fd)
       }
-      // Suppress the watcher events this write raises (some platforms report a
-      // follow-up `change` right after `add`, which would otherwise pop the
-      // "changed externally" prompt for a document the user just created).
-      // Anchored *after* the write on purpose: the watcher only reports once the file
-      // settles, so the window must start there — a slow write would otherwise outlive it.
-      markOwnWrite(filePath)
+      // The watcher echo for this write carries the same bytes as the store record below,
+      // so syncChangedFile recognizes it as our own write and raises no "changed externally"
+      // prompt (some platforms report a follow-up `change` right after `add`).
 
       const doc = makeDocument({
         id,
@@ -765,16 +827,11 @@ export function registerDocumentHandlers(
         }
       }
 
-      // Write to file (suppress the "file changed" notification that this write would otherwise trigger)
       // Write back in the document's original metadata encoding to preserve byte-level fidelity (R5).
       // A memory-only draft (file_path === '') has no file yet; the first Save is always routed to
       // Save As, so this branch is defensive only. Skip the disk write to avoid writing to an empty path.
       if (existing.filePath) {
         io.writeFile(existing.filePath, iconv.encode(newContent, existing.encoding || 'utf-8'))
-        // Suppress the "file changed" notification this write raises. Anchored after the
-        // write rather than before it: the watcher reports once the file settles, so a
-        // slow write would otherwise outlive the window and pop a bogus prompt.
-        markOwnWrite(existing.filePath)
       }
 
       // Rename file if title changed
@@ -817,9 +874,6 @@ export function registerDocumentHandlers(
       io.mkdir(dirname(newFilePath), { recursive: true })
       // Save As: write back in the source document's original encoding (the copy inherits that encoding, R5).
       io.writeFile(newFilePath, iconv.encode(content, existing.encoding || 'utf-8'))
-      // Suppress the "file changed" notification this write raises, anchored after the
-      // write so that a slow write cannot outlive the window.
-      markOwnWrite(newFilePath)
 
       const folderPath = dirname(newFilePath)
       return storeUpdate(id, {
@@ -876,14 +930,20 @@ export function registerDocumentHandlers(
     ipcMain,
     'documents:set-workspace-root',
     async (_event, rootPath: string | null) => {
-      try {
-        await stopFolderWatching()
-      } catch {
-        // The watcher is being discarded anyway; a failed close must not propagate.
+      // createWindow() already started the watcher for a window created with this root.
+      // Rebuilding it here would close and re-crawl the folder twice (costly on a large
+      // detached-tab workspace), so only restart when the root actually changes.
+      const sameRoot = Boolean(rootPath) && getWorkspaceRoot() === rootPath
+      if (!sameRoot) {
+        try {
+          await stopFolderWatching()
+        } catch {
+          // The watcher is being discarded anyway; a failed close must not propagate.
+        }
       }
       createDocumentStore()
       setWorkspaceRoot(rootPath || null)
-      refreshFolderWatching()
+      if (!sameRoot) refreshFolderWatching()
       // A folder-changed broadcast still pending came from the previous root and must not reach the
       // renderer as a refresh for the workspace it just described.
       cancelPendingFolderChanged()
@@ -984,14 +1044,24 @@ export function registerDocumentHandlers(
   scopedHandleFor(ipcMain, 'documents:set-eol', (_event, filePath: string, eol: '\r\n' | '\n') => {
     try {
       const buf = io.readFile(filePath)
-      const enc = storeGetByPath(filePath)?.encoding ?? 'utf-8'
+      const existing = storeGetByPath(filePath)
+      const enc = existing?.encoding ?? 'utf-8'
       const text = iconv.decode(buf, enc)
       const normalized =
         eol === '\r\n'
           ? text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n')
           : text.replace(/\r\n/g, '\n')
       io.writeFile(filePath, iconv.encode(normalized, enc))
-      markOwnWrite(filePath)
+      // Keep the store's baseline in step with the bytes we just wrote: own-write
+      // detection compares the watcher echo against `Document.content`, so leaving
+      // the old line endings in the store would pop a bogus "changed externally" prompt.
+      if (existing) {
+        storeUpdate(existing.id, {
+          content: normalized,
+          wordCount: countWords(normalized),
+          updatedAt: Date.now(),
+        })
+      }
     } catch {
       // Unreadable / missing file: the renderer's confirm+reload is best-effort.
     }

@@ -4,7 +4,6 @@ import { mkTestDir } from '../test-support/tmp'
 import {
   __emitFolderEvent,
   __emitFolderDirEvent,
-  markOwnWrite,
   startFolderWatching,
   stopFolderWatching,
   stopAllFolderWatching,
@@ -286,45 +285,7 @@ describe('folderWatcher — the ignored matcher handed to chokidar', () => {
   })
 })
 
-describe('folderWatcher — own-write suppression', () => {
-  it('hides the change raised by a write the app performed itself', () => {
-    install()
-    markOwnWrite('/w/mine.md')
-    __emitFolderEvent('change', '/w/mine.md')
-    expect(seen.changed).toEqual([])
-  })
-
-  it('drops an expired suppression and surfaces the change (isOwnWrite past window)', () => {
-    vi.useFakeTimers()
-    try {
-      install()
-      markOwnWrite('/w/mine.md')
-      // Advance past OWN_WRITE_SUPPRESS_MS (2000) so the entry has expired.
-      vi.advanceTimersByTime(100000)
-      __emitFolderEvent('change', '/w/mine.md')
-      expect(seen.changed).toEqual(['/w/mine.md'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('prunes expired entries once the own-write map exceeds the cap', () => {
-    vi.useFakeTimers()
-    try {
-      install()
-      // Fill well past OWN_WRITE_MAX_ENTRIES (256) with entries that are now expired.
-      for (let i = 0; i < 270; i++) markOwnWrite(`/w/f${i}.md`)
-      vi.advanceTimersByTime(100000)
-      // This mark trips the prune loop (size > 256) and deletes the expired entries.
-      markOwnWrite('/w/fresh.md')
-      // An expired entry (now pruned) no longer suppresses its change.
-      __emitFolderEvent('change', '/w/f0.md')
-      expect(seen.changed).toEqual(['/w/f0.md'])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
+describe('folderWatcher — dispatch and lifecycle', () => {
   // Regression: the sidebar tree lists FOLDERS, but only file events were ever dispatched —
   // so a folder created or deleted outside the app left the tree stale. `dispatch` drops every
   // non-Markdown path (and a directory never has one), hence the separate directory path.

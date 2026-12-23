@@ -102,7 +102,19 @@ export function EditorPane(): React.ReactElement {
   // main window stays enabled so the PREVIEW pane can be scrolled. The lock is UI-level, not a
   // whole-window disable — see store/ui.ts for the switch/close guards.
   const fileLocked = useUIStore(selectFileLocked)
-  const externalChange = useUIStore((s) => s.externalChange)
+  // App.tsx records a pending external-change entry for EVERY document the watcher reports.
+  // Show the prompt for the active document when the event arrived while it was active, or
+  // when a non-active document with a dirty draft is activated (the user must choose between
+  // reloading and discarding the draft, or keeping it).
+  const externalChange = useUIStore((s) =>
+    s.activeDocumentId ? s.externalChanges[s.activeDocumentId] : undefined,
+  )
+  const hasDraftForActive = useUIStore((s) =>
+    s.activeDocumentId ? Boolean(s.unsavedBuffers[s.activeDocumentId]) : false,
+  )
+  const showExternalDialog = Boolean(
+    externalChange && (externalChange.promptOnActive || hasDraftForActive),
+  )
   // Actions are stable references created once by the store initializer, so reading them via
   // getState() avoids an unnecessary subscription (Vercel rerender-defer-reads).
   const { setViewMode, closeDocument, clearExternalChange } = useUIStore.getState()
@@ -364,10 +376,10 @@ export function EditorPane(): React.ReactElement {
       if (updated) {
         markSaved(updated.content, displayTitle(updated))
         useUIStore.getState().setJustSaved(true)
-        useUIStore.getState().clearExternalChange()
+        useUIStore.getState().clearExternalChange(id)
       } else {
         window.alert(t('app.fileGone'))
-        useUIStore.getState().clearExternalChange()
+        useUIStore.getState().clearExternalChange(id)
       }
     } catch (e) {
       console.error('Reload failed', e)
@@ -478,18 +490,6 @@ export function EditorPane(): React.ReactElement {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-
-  // Receive the "file changed on disk" event sent from the main process.
-  // The watcher itself lives entirely in the main process (chokidar over the
-  // opened folders), so the renderer no longer has to attach/detach per document.
-  useEffect(() => {
-    const rm = window.api.onFileChanged((data: { id: string; filePath: string }) => {
-      if (data.id === useUIStore.getState().activeDocumentId) {
-        useUIStore.getState().setExternalChange(data)
-      }
-    })
-    return rm
   }, [])
 
   // Consume a pending file action requested by another component (the sidebar's "Rename"
@@ -819,12 +819,12 @@ export function EditorPane(): React.ReactElement {
   // document's title until the switch effect runs, and the loading overlay covers the
   // panes but not the toolbar.
   const title = doc ? localTitle : ''
-  // The external-change dialog is controlled by the `externalChange` store flag,
+  // The external-change dialog is controlled by the `externalChanges` store entry,
   // not by onOpenChange, so `onOpenChange(true)` (opening) never occurs in
-  // practice only `false` (closing) fires and clears the change
+  // practice only `false` (closing) fires and clears this document's entry.
   const handleExternalDialogChange = (o: boolean) => {
     /* v8 ignore next -- the external-change dialog is controlled by the store; Radix only fires onOpenChange(false) on dismiss, so the o=true branch is unreachable */
-    if (!o) clearExternalChange()
+    if (!o) clearExternalChange(activeDocumentId ?? undefined)
   }
 
   return (
@@ -1202,7 +1202,7 @@ export function EditorPane(): React.ReactElement {
       </div>
 
       {/* Prompt shown when the on-disk file was changed by another program */}
-      {externalChange && (
+      {showExternalDialog && (
         <Dialog open onOpenChange={handleExternalDialogChange}>
           <DialogContent>
             <DialogHeader>
@@ -1215,7 +1215,7 @@ export function EditorPane(): React.ReactElement {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => clearExternalChange()}
+                onClick={() => clearExternalChange(activeDocumentId ?? undefined)}
                 data-testid="external-ignore-btn"
               >
                 {t('editor.ignore')}
@@ -1224,7 +1224,7 @@ export function EditorPane(): React.ReactElement {
                 variant="accent"
                 size="sm"
                 onClick={() => {
-                  clearExternalChange()
+                  clearExternalChange(activeDocumentId ?? undefined)
                   handleReload()
                 }}
                 data-testid="external-reload-btn"

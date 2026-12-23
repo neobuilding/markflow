@@ -101,6 +101,22 @@ interface UnsavedBuffer {
   /** Display-form title draft (extension included), so it survives tab switches/handoff. */
   title?: string
   revision: number
+  /** Saved baseline frozen when this draft first became dirty. External disk changes update
+   *  Document.content in the main store, but a dirty draft keeps comparing against the
+   *  baseline the user actually edited against: silently rebasing would hide the external
+   *  change and could even flip dirty to clean if the draft happens to match the new disk
+   *  bytes. Reload / Save / discard clears the buffer and resets the baseline. */
+  baselineContent?: string
+  baselineTitle?: string
+}
+
+interface ExternalChange {
+  id: string
+  filePath: string
+  /** True when the event arrived while this document was active. Active documents keep the
+   *  reload prompt even when clean (existing contract); a non-active document only prompts
+   *  on activation when it has a dirty draft, otherwise it silently adopts the fresh store. */
+  promptOnActive: boolean
 }
 
 interface UIState {
@@ -284,7 +300,12 @@ interface UIState {
   unsavedBuffers: Record<string, UnsavedBuffer>
   /** Bumped on every change to that registry. Sent to the main process as a tamper check. */
   documentStateRevision: number
-  reportUnsavedBuffer: (id: string, content: string, title?: string) => void
+  reportUnsavedBuffer: (
+    id: string,
+    content: string,
+    title?: string,
+    baseline?: { content: string; title: string },
+  ) => void
   clearUnsavedBuffer: (id: string) => void
   /** True when a draft exists for this document id (DRY across every tab-aware guard). */
   isTabDirty: (documentId: string) => boolean
@@ -328,10 +349,15 @@ interface UIState {
   justSaved: boolean
   setJustSaved: (justSaved: boolean) => void
 
-  // Prompt when the on-disk file was modified by another program (null = no prompt)
-  externalChange: { id: string; filePath: string } | null
-  setExternalChange: (change: { id: string; filePath: string } | null) => void
-  clearExternalChange: () => void
+  // Pending "file changed on disk" prompts, keyed by document id. A workspace-wide watcher
+  // reports changes to ALL documents, not just the active one: non-active documents with a
+  // dirty draft must be prompted when the user activates them, not silently rebased.
+  externalChanges: Record<string, ExternalChange>
+  setExternalChange: (
+    change: { id: string; filePath: string } | null,
+    promptOnActive?: boolean,
+  ) => void
+  clearExternalChange: (id?: string) => void
 
   // File details dialog: shows the current document's path / size / modified date etc. (null = closed)
   fileDetailsId: string | null
@@ -568,6 +594,7 @@ export const useUIStore = create<UIState>((set, get) => ({
         return true
       }
       s.clearUnsavedBuffer(s.activeDocumentId ?? '')
+      s.clearExternalChange(s.activeDocumentId ?? '')
       s.setDirty(false)
       commitEditable(false)
       // EditorPane owns the reload mutation; the FileAction bridge is the sanctioned way to
@@ -644,6 +671,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       editorScrollTopReader: null,
       pendingScrollTop: null,
       unsavedBuffers: {},
+      externalChanges: {},
       documentStateRevision: s.documentStateRevision + 1,
       sidebarView: 'files',
       ...initialSearch,
@@ -702,7 +730,7 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   unsavedBuffers: {},
   documentStateRevision: 0,
-  reportUnsavedBuffer: (id, content, title) => {
+  reportUnsavedBuffer: (id, content, title, baseline) => {
     // ADR-0041: the first dirty transition makes an unpinned tab permanent. Pinning by DOCUMENT id
     // covers both the active editor and background reports made while the user switches tabs.
     useTabsStore.getState().pinTabByDocumentId(id)
@@ -712,7 +740,15 @@ export const useUIStore = create<UIState>((set, get) => ({
       return {
         unsavedBuffers: {
           ...s.unsavedBuffers,
-          [id]: { content, title: title ?? previous?.title ?? '', revision },
+          [id]: {
+            content,
+            title: title ?? previous?.title ?? '',
+            revision,
+            // Freeze the baseline on the first dirty transition only, so later keystrokes
+            // and external disk changes cannot silently re-anchor the dirty state.
+            baselineContent: previous ? previous.baselineContent : baseline?.content,
+            baselineTitle: previous ? previous.baselineTitle : baseline?.title,
+          },
         },
         documentStateRevision: s.documentStateRevision + 1,
       }
@@ -731,6 +767,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     // (the old closeDocument() did this), otherwise the at-most-one-draft rule stays latched.
     if (isNewUnsaved ?? get().isNewUnsaved) void deleteUnsavedDraft(documentId)
     get().clearUnsavedBuffer(documentId)
+    get().clearExternalChange(documentId)
     set((s) => ({ dirty: s.activeDocumentId === documentId ? false : s.dirty }))
   },
   bumpDocumentState: () => set((s) => ({ documentStateRevision: s.documentStateRevision + 1 })),
@@ -770,9 +807,25 @@ export const useUIStore = create<UIState>((set, get) => ({
   justSaved: false,
   setJustSaved: (justSaved) => set({ justSaved }),
 
-  externalChange: null,
-  setExternalChange: (externalChange) => set({ externalChange }),
-  clearExternalChange: () => set({ externalChange: null }),
+  externalChanges: {},
+  setExternalChange: (change, promptOnActive = false) =>
+    set((s) => {
+      if (!change) return { externalChanges: {} }
+      return {
+        externalChanges: {
+          ...s.externalChanges,
+          [change.id]: { ...change, promptOnActive },
+        },
+      }
+    }),
+  clearExternalChange: (id) =>
+    set((s) => {
+      if (!id) return { externalChanges: {} }
+      if (!(id in s.externalChanges)) return {}
+      const next = { ...s.externalChanges }
+      delete next[id]
+      return { externalChanges: next }
+    }),
 
   fileDetailsId: null,
   setFileDetailsId: (id) => set({ fileDetailsId: id }),

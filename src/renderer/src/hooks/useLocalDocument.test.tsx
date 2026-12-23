@@ -137,7 +137,28 @@ describe('useLocalDocument — unsaved buffer registry (D28)', () => {
       content: '# Hello\nMore text\n',
       title: 'hi.md',
       revision: 1,
+      baselineContent: '# Hello\n',
+      baselineTitle: 'hi.md',
     })
+    unmount()
+  })
+
+  it('does not silently rebase a dirty draft when the store content changes externally', () => {
+    const { result, setDoc, unmount } = renderLocalDocument(baseDoc)
+    act(() => result.current.handleContentChange('# Hello\nMy unsaved work\n'))
+    expect(result.current.dirty).toBe(true)
+
+    // The main store picked up bytes written by another program while this tab was dirty.
+    act(() =>
+      setDoc({
+        ...baseDoc,
+        content: '# Hello\nExternal disk bytes\n',
+        updatedAt: baseDoc.updatedAt + 1,
+      }),
+    )
+    expect(result.current.dirty).toBe(true)
+    expect(result.current.localContent).toBe('# Hello\nMy unsaved work\n')
+    expect(useUIStore.getState().unsavedBuffers['doc-1']?.baselineContent).toBe('# Hello\n')
     unmount()
   })
 
@@ -403,13 +424,16 @@ describe('useLocalDocument — content refresh on the same doc (dirty preserved)
     h.unmount()
   })
 
-  it('clears dirty when the refreshed authoritative content matches the saved baseline exactly', () => {
+  it('preserves the dirty draft when the refreshed authoritative content matches the saved baseline', () => {
     const h = renderLocalDocument(baseDoc)
     act(() => h.result.current.handleContentChange('my edits\n'))
     expect(h.result.current.dirty).toBe(true)
-    // authoritative content now equals the saved baseline -> dirty is cleared
+    // A same-bytes refresh (e.g. updated_at bump) must not silently clear the draft:
+    // dirty means the local draft differs from the frozen baseline, not from doc.content.
     h.setDoc({ ...baseDoc, content: baseDoc.content, updatedAt: 5 })
-    expect(h.result.current.dirty).toBe(false)
+    expect(h.result.current.dirty).toBe(true)
+    expect(h.result.current.localContent).toBe('my edits\n')
+    expect(useUIStore.getState().unsavedBuffers['doc-1']?.content).toBe('my edits\n')
     h.unmount()
   })
 

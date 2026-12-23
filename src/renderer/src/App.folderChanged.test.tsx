@@ -35,6 +35,11 @@ let folderCbs: FolderCb[] = []
 type RefreshCb = (data: { id: string }) => void
 let refreshCbs: RefreshCb[] = []
 
+// Each callback registered via window.api.onFileChanged (external content changes for
+// ALL documents in the workspace, not just the active one).
+type FileChangedCb = (data: { id: string; filePath: string }) => void
+let fileChangedCbs: FileChangedCb[] = []
+
 // The shared New Draft action calls these directly (it is not a hook), so the fake bridge must
 // expose them or a Ctrl+N key press rejects with "not a function".
 const createSpy = vi.fn(async () => ({
@@ -128,7 +133,12 @@ function mountApp() {
         refreshCbs = refreshCbs.filter((c) => c !== cb)
       }
     },
-    onFileChanged: noop,
+    onFileChanged: (cb: FileChangedCb) => {
+      fileChangedCbs.push(cb)
+      return () => {
+        fileChangedCbs = fileChangedCbs.filter((c) => c !== cb)
+      }
+    },
     onOpenPaths: noop,
     onMenuEvent: noop,
     onAppRequestQuit: (cb: () => void) => {
@@ -143,6 +153,7 @@ function mountApp() {
       get: vi.fn().mockResolvedValue(null),
       create: createSpy,
       import: importDoc,
+      eol: vi.fn(async () => '\n'),
     },
     onTabAccept: (cb: TabAcceptCb) => {
       tabAcceptCbs.push(cb)
@@ -174,8 +185,10 @@ describe('App — app:folder-changed handler (integration)', () => {
   beforeEach(() => {
     folderCbs = []
     refreshCbs = []
+    fileChangedCbs = []
     useUIStore.getState().setWorkspaceRoot(null)
     useUIStore.getState().setActiveDocumentId(null)
+    useUIStore.getState().setExternalChange(null)
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -711,6 +724,24 @@ describe('App — F14/F15 unified close adapters', () => {
     await vi.waitFor(() => expect(appApi.allowQuit).toHaveBeenCalledTimes(1))
     expect(dialogConfirm).toHaveBeenCalledTimes(1)
     expect(useUIStore.getState().workspaceRoot).toBeNull()
+  })
+})
+
+describe('App — app:file-changed handler (integration)', () => {
+  it('records active changes and non-active changes only when a draft exists', () => {
+    useUIStore.getState().setActiveDocumentId('a')
+    useUIStore.getState().reportUnsavedBuffer('b', 'unsaved draft', 'b.md')
+    mountApp()
+    expect(fileChangedCbs).toHaveLength(1)
+
+    fileChangedCbs[0]({ id: 'c', filePath: '/c.md' }) // clean non-active: adopt silently
+    fileChangedCbs[0]({ id: 'b', filePath: '/b.md' }) // dirty non-active: prompt on activation
+    fileChangedCbs[0]({ id: 'a', filePath: '/a.md' }) // active: prompt immediately
+
+    expect(useUIStore.getState().externalChanges).toEqual({
+      b: { id: 'b', filePath: '/b.md', promptOnActive: false },
+      a: { id: 'a', filePath: '/a.md', promptOnActive: true },
+    })
   })
 })
 

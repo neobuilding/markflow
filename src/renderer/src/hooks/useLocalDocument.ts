@@ -65,8 +65,11 @@ export function useLocalDocument(doc: Document | null | undefined) {
   }, [])
 
   // Switching to a different document: ADR-0040 T4 restores the per-document draft
-  // (body + title) from the UI store BEFORE falling back to disk. `saved*Ref` stays
-  // the disk baseline so dirty is recomputed correctly against the restored draft.
+  // (body + title) from the UI store BEFORE falling back to disk. For a dirty draft,
+  // `saved*Ref` uses the frozen baseline captured when that draft first became dirty
+  // (not `doc.content`, which may have moved on due to an external disk change): the
+  // user's dirty state must stay relative to the version they actually edited against
+  // until they choose Reload (discard draft) or Save.
   //
   // This runs as a LAYOUT effect, not a plain effect, so the new content is
   // committed before the browser paints; EditorPane never renders new-id/old-content.
@@ -77,19 +80,21 @@ export function useLocalDocument(doc: Document | null | undefined) {
     appliedEncodingRef.current = doc.encoding
     const diskTitle = displayTitle(doc)
     const draft = useUIStore.getState().unsavedBuffers[doc.id]
+    const baselineContent = draft?.baselineContent ?? doc.content
+    const baselineTitle = draft?.baselineTitle ?? diskTitle
     const content = draft?.content ?? doc.content
     const title = draft?.title ?? diskTitle
-    eolRef.current = doc.content.includes('\r\n') ? '\r\n' : '\n'
+    eolRef.current = baselineContent.includes('\r\n') ? '\r\n' : '\n'
     contentRef.current = content
     setLocalContent(content)
     setLocalTitle(title)
     localTitleRef.current = title
-    savedContentRef.current = doc.content
-    savedTitleRef.current = diskTitle
+    savedContentRef.current = baselineContent
+    savedTitleRef.current = baselineTitle
     const isDirty =
       Boolean(draft) ||
-      computeDirty(content, doc.content) ||
-      stripMarkdownExt(title.trim()) !== stripMarkdownExt(diskTitle.trim())
+      computeDirty(content, baselineContent) ||
+      stripMarkdownExt(title.trim()) !== stripMarkdownExt(baselineTitle.trim())
     dirtyRef.current = isDirty
     setDirtyState(isDirty)
     useUIStore.getState().setDirty(isDirty)
@@ -106,19 +111,12 @@ export function useLocalDocument(doc: Document | null | undefined) {
       return
     }
     // The same document's authoritative content changed (save / reload / reopen / import):
-    // if the user has unsaved changes, don't overwrite the local draft; just update the "saved"
-    // baseline for later comparison. But if the refreshed on-disk content matches the saved
-    // baseline (e.g. an import-many transaction refreshed updated_at while the bytes are
-    // unchanged), there is genuinely nothing dirty clear the dirty flag
+    // if the user has unsaved changes, don't overwrite the local draft AND don't rebase the
+    // frozen draft baseline onto doc.content — an external disk change would otherwise
+    // silently redefine what "unsaved" means (or even drop the draft when the refreshed
+    // bytes happen to match the baseline again). Save / Reload / discard clears the draft.
+    if (dirtyRef.current) return
     const title = displayTitle(doc)
-    if (dirtyRef.current) {
-      if (doc.content === savedContentRef.current && title === savedTitleRef.current) {
-        clearDirty()
-      }
-      savedContentRef.current = doc.content
-      savedTitleRef.current = title
-      return
-    }
     eolRef.current = doc.content.includes('\r\n') ? '\r\n' : '\n'
     contentRef.current = doc.content
     setLocalContent(doc.content)
@@ -187,7 +185,10 @@ export function useLocalDocument(doc: Document | null | undefined) {
       ui.clearUnsavedBuffer(id)
       return
     }
-    ui.reportUnsavedBuffer(id, content, title ?? localTitleRef.current)
+    ui.reportUnsavedBuffer(id, content, title ?? localTitleRef.current, {
+      content: savedContentRef.current,
+      title: savedTitleRef.current,
+    })
   }, [])
 
   // Before saving, restore the editor-normalized LF back to the document's original line ending,

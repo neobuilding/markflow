@@ -517,6 +517,22 @@ export default function App(): React.ReactElement {
     }
   }, [])
 
+  // Record an external content change for the active document (prompt immediately) and for
+  // any NON-active document that currently has a dirty draft (prompt on activation). Clean
+  // non-active documents need no entry: they silently adopt the fresh store content on
+  // activation, and keeping a stale entry there would pop a bogus prompt on the next keystroke.
+  useEffect(() => {
+    if (!window.api?.onFileChanged) return
+    return window.api.onFileChanged((data: { id: string; filePath: string }) => {
+      const ui = useUIStore.getState()
+      if (data.id === ui.activeDocumentId) {
+        ui.setExternalChange(data, true)
+      } else if (ui.unsavedBuffers[data.id]) {
+        ui.setExternalChange(data, false)
+      }
+    })
+  }, [])
+
   // ONE document's identity changed outside the app: its file was deleted (the record is
   // kept and marked missing, so the document stays open and can be saved back) or renamed
   // (the record was re-pointed at the new path, keeping its id). Re-read just that

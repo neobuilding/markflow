@@ -728,8 +728,8 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
   function docFor(filePath: string) {
     return storedDocs().find((d: any) => d.filePath === filePath)
   }
-  // Create a store entry for an existing file *without* going through the create
-  // handler, which records an own-write suppression of its own.
+  // Create a store entry for an existing file via `documents:import` (the normal
+  // watcher-driven path when a folder is opened).
   async function importDoc(dir: string, name: string): Promise<any> {
     const file = join(dir, name)
     writeFileSync(file, '# imported', 'utf-8')
@@ -895,7 +895,7 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
     expect(sentDocumentRefresh).toEqual([{ id: imported.id }])
   })
 
-  it('clears the missing flag when the deleted file reappears at the same path', async () => {
+  it('clears the missing flag and refreshes content when the deleted file reappears with new bytes (issue #66)', async () => {
     const dir = tmpDir('mf-watch-restore-')
     const created = await call('documents:create', { title: 'Gone', content: 'x', folderPath: dir })
     unlinkSync(created.filePath)
@@ -903,18 +903,52 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
     __flushFolderChanged()
     expect(docFor(created.filePath)?.missing).toBe(true)
 
-    // The file is restored (e.g. pulled back out of the trash) at its original path.
+    // The file is restored / recreated (e.g. pulled out of the trash, or replaced by
+    // another program) at its original path with different content.
     writeFileSync(created.filePath, '# restored', 'utf-8')
     sentDocumentRefresh.length = 0
+    sentFileChanged.length = 0
     __emitFolderEvent('add', created.filePath)
     __flushFolderChanged()
 
     const doc: any = docFor(created.filePath)
     expect(doc.missing).toBeFalsy()
-    // Content is left as-is: an external CONTENT change is the reload prompt's job, not
-    // the watcher's to apply silently.
-    expect(doc.content).toBe('x')
+    expect(doc.content).toBe('# restored')
     expect(sentDocumentRefresh).toEqual([{ id: created.id }])
+    expect(sentFileChanged).toEqual([{ id: created.id, filePath: created.filePath }])
+  })
+
+  it('does not raise a file-changed prompt when a deleted file reappears unchanged', async () => {
+    const dir = tmpDir('mf-watch-restore-same-')
+    const created = await call('documents:create', { title: 'Gone', content: 'x', folderPath: dir })
+    unlinkSync(created.filePath)
+    __emitFolderEvent('unlink', created.filePath)
+    __flushFolderChanged()
+    writeFileSync(created.filePath, 'x', 'utf-8')
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('add', created.filePath)
+    __flushFolderChanged()
+
+    expect(docFor(created.filePath)?.missing).toBeFalsy()
+    expect(sentFileChanged).toEqual([])
+  })
+
+  it('keeps the missing flag when an add arrives for a file that is still unreadable', async () => {
+    const dir = tmpDir('mf-watch-restore-unreadable-')
+    const created = await call('documents:create', { title: 'Gone', content: 'x', folderPath: dir })
+    unlinkSync(created.filePath)
+    __emitFolderEvent('unlink', created.filePath)
+    __flushFolderChanged()
+    sentDocumentRefresh.length = 0
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('add', created.filePath)
+    __flushFolderChanged()
+
+    expect(docFor(created.filePath)?.missing).toBe(true)
+    expect(sentDocumentRefresh).toEqual([])
+    expect(sentFileChanged).toEqual([])
   })
 
   it('does not fold an add into a missing doc when the content differs', async () => {
@@ -1058,6 +1092,7 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
   it('notifies the renderer when a tracked file changes on disk', async () => {
     const dir = tmpDir('mf-watch-change-')
     const imported = await importDoc(dir, 'edited.md')
+    writeFileSync(imported.filePath, '# imported\n\nexternal edit', 'utf-8')
     sentFileChanged.length = 0
 
     __emitFolderEvent('change', imported.filePath)
@@ -1065,16 +1100,119 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
     expect(sentFileChanged).toEqual([{ id: imported.id, filePath: imported.filePath }])
   })
 
+  it('refreshes the store from disk when a tracked file changes externally (issue #66)', async () => {
+    const dir = tmpDir('mf-watch-sync-')
+    const imported = await importDoc(dir, 'edited.md')
+    expect(docs.get(imported.id).content).toBe('# imported')
+    writeFileSync(imported.filePath, '# External\n\nexternal body', 'utf-8')
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('change', imported.filePath)
+
+    const updated = docs.get(imported.id)
+    expect(updated.content).toBe('# External\n\nexternal body')
+    expect(updated.wordCount).toBe(3)
+    expect(updated.updatedAt).toBeGreaterThanOrEqual(imported.updatedAt)
+    expect(sentFileChanged).toEqual([{ id: imported.id, filePath: imported.filePath }])
+  })
+
+  it('leaves the store untouched when the externally changed file cannot be read', async () => {
+    const dir = tmpDir('mf-watch-unreadable-')
+    const imported = await importDoc(dir, 'edited.md')
+    unlinkSync(imported.filePath)
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('change', imported.filePath)
+
+    expect(docs.get(imported.id).content).toBe('# imported')
+    expect(sentFileChanged).toEqual([])
+  })
+
+  it('does not rebuild the watcher when set-workspace-root is called with the same root', async () => {
+    const dir = tmpDir('mf-watch-same-root-')
+    await call('documents:set-workspace-root', dir)
+    try {
+      const before = chokidarState.instances.length
+      expect(before).toBeGreaterThan(0)
+      await call('documents:set-workspace-root', dir)
+      expect(chokidarState.instances.length).toBe(before)
+      await call('documents:set-workspace-root', null)
+      expect(chokidarState.instances.length).toBe(before)
+    } finally {
+      setWorkspaceRoot(null)
+      stopFolderWatching()
+    }
+  })
+
+  it('folds an untracked file into the store when a change event arrives for it (issue #66)', async () => {
+    const dir = tmpDir('mf-watch-untracked-add-')
+    await call('documents:set-workspace-root', dir)
+    try {
+      const file = join(dir, 'appeared.md')
+      writeFileSync(file, '# Appeared\n\nfresh body', 'utf-8')
+      sentFileChanged.length = 0
+
+      __emitFolderEvent('change', file)
+      __flushFolderChanged()
+
+      const doc = docFor(file)
+      expect(doc).toBeTruthy()
+      expect(doc.content).toBe('# Appeared\n\nfresh body')
+      expect(sentFileChanged).toEqual([])
+    } finally {
+      await call('documents:set-workspace-root', null)
+    }
+  })
+
   it('suppresses the change raised by our own write', async () => {
     const dir = tmpDir('mf-watch-own-')
     const imported = await importDoc(dir, 'mine.md')
-    // documents:update writes the file and marks it as ours, so the watcher echo
-    // must not raise the "changed externally" prompt.
+    // documents:update writes the file; the echo must not raise the "changed externally" prompt.
     await call('documents:update', imported.id, { content: 'y' })
     sentFileChanged.length = 0
 
     __emitFolderEvent('change', imported.filePath)
 
+    expect(sentFileChanged).toEqual([])
+  })
+
+  it('detects an external write landing immediately after our own save (no 2s blind spot)', async () => {
+    const dir = tmpDir('mf-watch-own-then-ext-')
+    const imported = await importDoc(dir, 'mine.md')
+    await call('documents:update', imported.id, { content: 'y' })
+    // A second program overwrites the file right after our save — previously the 2s
+    // own-write suppression window swallowed this change and left the store stale.
+    writeFileSync(imported.filePath, 'external overwrite', 'utf-8')
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('change', imported.filePath)
+
+    expect(docs.get(imported.id).content).toBe('external overwrite')
+    expect(sentFileChanged).toEqual([{ id: imported.id, filePath: imported.filePath }])
+  })
+
+  it('ignores a change whose bytes match the store (no false prompt on no-op touch)', async () => {
+    const dir = tmpDir('mf-watch-same-bytes-')
+    const imported = await importDoc(dir, 'same.md')
+    const before = docs.get(imported.id).updatedAt
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('change', imported.filePath)
+
+    expect(sentFileChanged).toEqual([])
+    expect(docs.get(imported.id).updatedAt).toBe(before)
+  })
+
+  it('keeps the store in sync on set-eol so the resulting watcher echo is not a false prompt', async () => {
+    const dir = tmpDir('mf-watch-seteol-')
+    const imported = await importDoc(dir, 'eol.md')
+    writeFileSync(imported.filePath, '# imported\n', 'utf-8')
+    await call('documents:set-eol', imported.filePath, '\r\n')
+    sentFileChanged.length = 0
+
+    __emitFolderEvent('change', imported.filePath)
+
+    expect(docs.get(imported.id).content).toBe('# imported\r\n')
     expect(sentFileChanged).toEqual([])
   })
 
@@ -1108,6 +1246,7 @@ describe('documents — folder watching (chokidar-driven store sync)', () => {
     const prev = fakeMainWindow
     // Quit flow: the window object still exists but isDestroyed() is true. Sending to a
     // destroyed webContents throws; both change and folder paths must skip it.
+    writeFileSync(imported.filePath, '# imported\n\nexternal edit', 'utf-8')
     fakeMainWindow = { webContents: prev.webContents, isDestroyed: () => true }
     sentFileChanged.length = 0
     sentFolderChanged.length = 0
