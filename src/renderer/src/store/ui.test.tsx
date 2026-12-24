@@ -139,10 +139,14 @@ describe('useUIStore — all setters and toggles', () => {
     expect(useUIStore.getState().printing).toBe(true)
     expect(useUIStore.getState().justSaved).toBe(true)
 
-    useUIStore.getState().setExternalChange({ id: 'e', filePath: '/e' })
-    expect(useUIStore.getState().externalChange).toEqual({ id: 'e', filePath: '/e' })
-    useUIStore.getState().clearExternalChange()
-    expect(useUIStore.getState().externalChange).toBeNull()
+    useUIStore.getState().setExternalChange({ id: 'e', filePath: '/e' }, true)
+    expect(useUIStore.getState().externalChanges.e).toEqual({
+      id: 'e',
+      filePath: '/e',
+      promptOnActive: true,
+    })
+    useUIStore.getState().clearExternalChange('e')
+    expect(useUIStore.getState().externalChanges).toEqual({})
 
     useUIStore.getState().setFileDetailsId('fd')
     expect(useUIStore.getState().fileDetailsId).toBe('fd')
@@ -888,6 +892,43 @@ describe('useUIStore — unsaved buffer registry (ADR-0023)', () => {
     useUIStore.getState().setIsNewUnsaved(false)
     useUIStore.getState().closeDocument()
     expect(useUIStore.getState().unsavedBuffers).toEqual({})
+  })
+
+  it('freezes the baseline on the first dirty transition and keeps it across keystrokes', () => {
+    useUIStore.getState().reportUnsavedBuffer('a', 'draft 1', 'a*.md', {
+      content: 'original',
+      title: 'a.md',
+    })
+    useUIStore.getState().reportUnsavedBuffer('a', 'draft 2', 'a*.md', {
+      content: 'external disk bytes',
+      title: 'a.md',
+    })
+    expect(useUIStore.getState().unsavedBuffers.a.baselineContent).toBe('original')
+    expect(useUIStore.getState().unsavedBuffers.a.baselineTitle).toBe('a.md')
+  })
+})
+
+describe('externalChanges (per-document disk-change prompts)', () => {
+  it('tracks changes for multiple documents and clears only the requested id', () => {
+    useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true)
+    useUIStore.getState().setExternalChange({ id: 'b', filePath: '/b.md' }, false)
+    expect(Object.keys(useUIStore.getState().externalChanges).sort()).toEqual(['a', 'b'])
+    expect(useUIStore.getState().externalChanges.a.promptOnActive).toBe(true)
+    expect(useUIStore.getState().externalChanges.b.promptOnActive).toBe(false)
+
+    useUIStore.getState().clearExternalChange('a')
+    expect(Object.keys(useUIStore.getState().externalChanges)).toEqual(['b'])
+    useUIStore.getState().clearExternalChange()
+    expect(useUIStore.getState().externalChanges).toEqual({})
+  })
+
+  it('clears pending changes on closeTabDocument and closeWorkspace', () => {
+    useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true)
+    useUIStore.getState().setExternalChange({ id: 'b', filePath: '/b.md' }, false)
+    useUIStore.getState().closeTabDocument('a', false)
+    expect(Object.keys(useUIStore.getState().externalChanges)).toEqual(['b'])
+    useUIStore.getState().closeWorkspace()
+    expect(useUIStore.getState().externalChanges).toEqual({})
   })
 })
 

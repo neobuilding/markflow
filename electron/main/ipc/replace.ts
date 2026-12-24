@@ -4,7 +4,6 @@ import type { IpcMain } from 'electron'
 import { scopedHandleFor } from '../model/ipcScope'
 import { getAllDocuments, updateDocument } from '../model/documentStore'
 import { getWorkspaceRoot, getWorkspaceSession } from '../model/workspaceRoot'
-import { markOwnWrite } from '../model/folderWatcher'
 import { nodeDiskIO, type DiskIO } from '../lib/disk-io'
 import {
   applyReplace,
@@ -28,9 +27,8 @@ export function createReplaceDeps(io: DiskIO): ReplaceDeps {
     getDocuments: getAllDocuments,
     getRoot: getWorkspaceRoot,
     getSession: getWorkspaceSession,
-    markOwnWrite,
-    // The watcher echo is suppressed for our own write, so the store would otherwise keep serving
-    // the pre-replace bytes until something else re-read the file.
+    // Reflect our own write into the store so the watcher echo matches and does not prompt
+    // to reload; without this the store would keep serving the pre-replace bytes.
     applyToStore: (documentId, content) => {
       updateDocument(documentId, { content })
     },

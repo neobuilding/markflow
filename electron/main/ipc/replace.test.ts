@@ -40,8 +40,6 @@ vi.mock('../model/workspaceRoot', () => ({
   getWorkspaceSession: () => 'session-1',
   setWorkspaceRoot: vi.fn(),
 }))
-vi.mock('../model/folderWatcher', () => ({ markOwnWrite: vi.fn() }))
-
 import { upsertDocument, getAllDocuments } from '../model/documentStore'
 
 const TOKEN = 'cancel-token-1'

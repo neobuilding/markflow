@@ -80,6 +80,11 @@ vi.mock('./lib/app-paths', () => ({
   RENDERER_DIST: '/app/dist',
 }))
 
+vi.mock('./model/folderWatcher', () => ({
+  stopFolderWatching: vi.fn(),
+  refreshFolderWatching: vi.fn(),
+}))
+
 // markQuitPending attributes the report to its IPC sender (ADR-0039 §3.4), so these tests pass
 // the mock renderer's webContents.id (7). A bare call would rely on the active-window fallback
 // that was removed to stop a dead renderer from disarming the focused window's safety net.
@@ -439,6 +444,28 @@ describe('createWindow', () => {
     expect(ctx.pendingPaths).toEqual(['C:/notes/a.md'])
     // The root is normalised to the host's path shape, so compare its tail only.
     expect(ctx.workspaceRoot?.replace(/\\/g, '/')).toMatch(/notes$/)
+  })
+
+  it('starts the folder watcher in the NEW window scope when created with a workspace root', async () => {
+    const { refreshFolderWatching } = await import('./model/folderWatcher')
+    const { currentContext } = await import('./model/windowContext')
+    let watchCtx: unknown = null
+    vi.mocked(refreshFolderWatching).mockImplementation(() => {
+      watchCtx = currentContext()
+    })
+
+    window.createWindow({ workspaceRoot: 'C:/notes' })
+
+    expect(refreshFolderWatching).toHaveBeenCalledTimes(1)
+    // Detached-tab windows never call documents:set-workspace-root, so createWindow
+    // must start the watcher in the new window's ALS context, NOT the caller's.
+    expect(watchCtx).toBe(allContexts()[0])
+  })
+
+  it('does not start a folder watcher when created without a workspace root', async () => {
+    const { refreshFolderWatching } = await import('./model/folderWatcher')
+    window.createWindow()
+    expect(refreshFolderWatching).not.toHaveBeenCalled()
   })
 
   it('releases the window context when the window is destroyed', async () => {

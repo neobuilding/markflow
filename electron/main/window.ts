@@ -4,9 +4,9 @@ import { join, dirname } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { VITE_DEV_SERVER_URL, RENDERER_DIST } from './lib/app-paths'
 import { setMainWindow, setReadyToQuit } from './state'
-import { registerWindow, unregisterWindow } from './model/windowContext'
+import { registerWindow, unregisterWindow, withContext } from './model/windowContext'
 import { setWorkspaceRoot } from './model/workspaceRoot'
-import { stopFolderWatching } from './model/folderWatcher'
+import { stopFolderWatching, refreshFolderWatching } from './model/folderWatcher'
 import type { TabHandoff } from '../../shared/tabTypes'
 
 // ESM shim for __dirname: under "type": "module" vite-plugin-electron no longer
@@ -76,7 +76,14 @@ export function createWindow(options: CreateWindowOptions = {}): void {
   const ctx = registerWindow(win)
   // The root goes to the NEW window, explicitly: createWindow() runs inside the IPC scope of the
   // window that asked for it, so the implicit current context would be the CALLER's window.
-  if (options.workspaceRoot) setWorkspaceRoot(options.workspaceRoot, ctx)
+  if (options.workspaceRoot) {
+    setWorkspaceRoot(options.workspaceRoot, ctx)
+    // Start the watcher in the NEW window's ALS scope right away. A detached-tab window
+    // (tabs:take-handoff) never calls documents:set-workspace-root, so without this its
+    // workspace is never watched; an "open in new window" window gets the watcher before its
+    // renderer starts, and documents:set-workspace-root skips rebuilding for the same root.
+    withContext(ctx, () => refreshFolderWatching())
+  }
   ctx.pendingPaths = options.filePath ? [options.filePath] : []
   ctx.pendingTabHandoff = options.tabHandoff
   setMainWindow(win)

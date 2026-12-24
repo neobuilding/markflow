@@ -5,12 +5,14 @@
 //
 //   1. Files created or deleted anywhere under an opened folder (at any depth) are
 //      reflected into the in-memory document store, so the sidebar refreshes.
-//   2. Files modified by another program still raise `app:file-changed`, which the
-//      renderer turns into the "reload?" prompt.
+//   2. Files modified on disk still raise `onFileChanged`, which the caller decides
+//      whether to treat as an external change (and which the renderer turns into the
+//      "reload?" prompt).
 //
-// The module deliberately knows nothing about the document store or about reading
-// Markdown: the caller installs three callbacks via startFolderWatching() and owns
-// the store mutation. That keeps the dependency graph acyclic (ipc/documents.ts ->
+// The module deliberately knows nothing about the document store, about reading
+// Markdown, or about which writes came from the app itself: the caller installs
+// callbacks via startFolderWatching() and owns the store mutation and own-write
+// detection. That keeps the dependency graph acyclic (ipc/documents.ts ->
 // model/folderWatcher.ts) even though documents.ts is also the installer.
 import { watch, type FSWatcher } from 'chokidar'
 import { isMarkdownFile } from '../lib/markdown-ext'
@@ -22,7 +24,8 @@ export type FolderWatchHandlers = {
   onFileAdded: (filePath: string) => void
   // A Markdown file disappeared from a watched folder.
   onFileRemoved: (filePath: string) => void
-  // A Markdown file's contents changed and we did not cause the write ourselves.
+  // A Markdown file's contents changed on disk. The caller decides whether the new
+  // bytes differ from its store (and hence whether this is an external modification).
   onFileChanged: (filePath: string) => void
   // A directory appeared / disappeared (created, deleted or moved by another program).
   // The sidebar tree lists FOLDERS, not just Markdown files, so a folder holding no
@@ -66,18 +69,10 @@ function shouldIgnore(path: string, stats?: { isDirectory(): boolean }): boolean
 // `(f, stats) => stats?.isFile() && !f.endsWith('.js')`).
 const IGNORED = [shouldIgnore]
 
-// How long a write performed by us suppresses the "changed externally" signal.
-// Saving is write-then-return, and the watcher sees the write asynchronously, so
-// without this every save would immediately prompt the user to reload their own edit.
-const OWN_WRITE_SUPPRESS_MS = 2000
-// Cap on the suppression map; it is pruned opportunistically when it grows past this.
-const OWN_WRITE_MAX_ENTRIES = 256
-
 // All watcher state is per-window. A WeakMap keyed by WindowContext keeps this module's API
 // unchanged (every function reads the active context via ALS) while preventing one window's
-// watcher events, own-write suppression and pause state from leaking into another window.
+// watcher events and pause state from leaking into another window.
 interface WatcherState {
-  ownWrites: Map<string, number>
   watcher: FSWatcher | null
   externalWatchers: Map<string, FSWatcher>
   handlers: FolderWatchHandlers | null
@@ -99,7 +94,6 @@ function state(): WatcherState {
   let s = states.get(ctx)
   if (!s) {
     s = {
-      ownWrites: new Map(),
       watcher: null,
       externalWatchers: new Map(),
       handlers: installedHandlers,
@@ -110,33 +104,10 @@ function state(): WatcherState {
   return s
 }
 
-function isOwnWrite(filePath: string): boolean {
-  const { ownWrites } = state()
-  const until = ownWrites.get(filePath)
-  if (until === undefined) return false
-  if (Date.now() >= until) {
-    ownWrites.delete(filePath)
-    return false
-  }
-  return true
-}
-
-// Record that we are about to write `filePath` ourselves, so the resulting watcher
-// event is not mistaken for an external modification.
-export function markOwnWrite(filePath: string): void {
-  const { ownWrites } = state()
-  ownWrites.set(filePath, Date.now() + OWN_WRITE_SUPPRESS_MS)
-  if (ownWrites.size <= OWN_WRITE_MAX_ENTRIES) return
-  for (const [path, until] of ownWrites) {
-    if (Date.now() > until) ownWrites.delete(path)
-  }
-}
-
 // Single dispatch point shared by the real chokidar listeners and by the test seam
 // below, so tests exercise exactly the production filtering.
 function dispatch(event: FolderEvent, filePath: string): void {
   if (!isMarkdownFile(filePath)) return
-  if (event === 'change' && isOwnWrite(filePath)) return
   const h = state().handlers
   if (!h) return
   if (event === 'add') h.onFileAdded(filePath)
@@ -173,8 +144,8 @@ function createWatcher(): FSWatcher | null {
   if (!root) return null
   // The watcher belongs to ONE window. chokidar calls its listeners from a native event,
   // i.e. OUTSIDE any ALS scope, so every callback is re-entered in the OWNING window's
-  // scope: that is what makes the store the handlers mutate this window's store, and what
-  // makes `state()` resolve this window's watcher state (own-write suppression included).
+  // scope: that is what makes the handlers mutate this window's store, and what
+  // makes `state()` resolve this window's watcher state.
   const ctx = currentContext()
   const w = watch(root, {
     ignored: IGNORED,
@@ -306,8 +277,7 @@ export function resumeFolderWatching(): void {
   s.watcher = createWatcher()
 }
 
-// Stop watching everything (workspace closed, or app quitting) and drop the
-// suppression map so a restarted watcher starts from a clean slate.
+// Stop watching everything (workspace closed, or app quitting).
 // The handlers are deliberately kept: they are installed once for the process
 // lifetime, so opening a folder after a stop picks up right where it left off.
 //
@@ -321,7 +291,6 @@ export async function stopFolderWatching(ctx?: WindowContext): Promise<void> {
   if (!s) return
   const w = s.watcher
   s.watcher = null
-  s.ownWrites.clear()
   const externals = [...s.externalWatchers.values()]
   s.externalWatchers.clear()
   await Promise.all(externals.map((ew) => ew.close()))

@@ -90,6 +90,32 @@ test.describe('tab drag detach', () => {
       destination.getByTestId('doc-item').filter({ hasText: 'a.md' }).first(),
     ).toBeVisible()
   })
+
+  test('detached window watches its workspace for external content changes', async () => {
+    await handle.page.evaluate(async () => {
+      const docs = await window.api.documents.list()
+      const w = window as any
+      w.__tabs.getState().reset()
+      const id = w.__tabs.getState().openTab(docs[0].id, { title: docs[0].title })
+      w.__tabs.getState().activateTab(id)
+    })
+    const tab = handle.page.locator('[data-testid="tab-bar"] [role="tab"]').first()
+    const opened = handle.electronApp.waitForEvent('window')
+    const dataTransfer = await handle.page.evaluateHandle(() => new DataTransfer())
+    await tab.dispatchEvent('dragstart', { dataTransfer })
+    await tab.dispatchEvent('dragend', { dataTransfer })
+    await opened
+    const destination = detachedWindow(handle)
+    await waitForAppReady(destination)
+    await expect(destination.locator('.cm-content')).toContainText('Detached A')
+
+    // A detached-tab window never calls documents:set-workspace-root; the watcher must
+    // already have been started by createWindow in the new window's context.
+    writeFileSync(join(scratch, 'a.md'), '# Detached A\n\nEXTERNAL EDIT\n', 'utf-8')
+    await expect(destination.getByTestId('external-reload-btn')).toBeVisible({ timeout: 15_000 })
+    await destination.getByTestId('external-reload-btn').click()
+    await expect(destination.locator('.cm-content')).toContainText('EXTERNAL EDIT')
+  })
   test('detaching a dirty tab carries its draft into the new window', async () => {
     await handle.page.evaluate(async () => {
       const docs = await window.api.documents.list()

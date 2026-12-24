@@ -26,7 +26,6 @@ import type { ReplaceApplyOptions } from '../../../shared/searchTypes'
 let io: MemoryDiskIO = createMemoryDiskIO()
 let root: string
 let session: number
-const markOwnWrite = vi.fn()
 const applyToStore = vi.fn()
 
 function doc(p: Partial<Document> & { id: string; title: string; content: string }): Document {
@@ -59,7 +58,6 @@ const deps: ReplaceDeps = {
   // re-rooting (a captured local variable would silently keep answering the old root).
   getRoot: () => getWorkspaceRoot(),
   getSession: () => session,
-  markOwnWrite,
   applyToStore,
 }
 
@@ -73,7 +71,6 @@ beforeEach(() => {
   root = mkTestDir('replace-')
   session = 1
   setWorkspaceRoot(root)
-  markOwnWrite.mockClear()
   applyToStore.mockClear()
 })
 
@@ -242,8 +239,7 @@ describe('replace —applying', () => {
     if (!res.ok) return
     expect(res.replaced).toBe(2)
     expect(io.readFile(join(root, 'a.md')).toString('utf-8')).toBe('dog\ndog')
-    // No watcher echo: our own write must be suppressed.
-    expect(markOwnWrite).toHaveBeenCalledWith(join(root, 'a.md'))
+    // The store is synced to the bytes we wrote, so the watcher echo matches and is ignored.
     expect(applyToStore).toHaveBeenCalledWith('a', 'dog\ndog')
   })
 

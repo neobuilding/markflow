@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor, cleanup, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { EditorView } from '@codemirror/view'
@@ -390,11 +390,13 @@ describe('EditorPane — file operations (save / save-as / reload)', () => {
     const user = userEvent.setup()
     mount()
     await openDoc()
-    await storeAct(() => useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }))
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true),
+    )
 
     await user.click(screen.getByTestId('external-reload-btn'))
     await waitFor(() => expect(api.documents.reload).toHaveBeenCalledWith('a'))
-    expect(useUIStore.getState().externalChange).toBeNull()
+    expect(useUIStore.getState().externalChanges).toEqual({})
   })
 
   it('external-change dialog warns about unsaved edits when dirty', async () => {
@@ -403,7 +405,9 @@ describe('EditorPane — file operations (save / save-as / reload)', () => {
     await setEditable(true)
     // Make a real title edit so the hook marks the document dirty (no debounce).
     await makeDirty(container)
-    await storeAct(() => useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }))
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true),
+    )
     // When dirty, the dialog renders the "discard your unsaved changes" copy.
     await waitFor(() => expect(screen.getByText(/discard|丢弃/i)).toBeInTheDocument())
   })
@@ -412,11 +416,13 @@ describe('EditorPane — file operations (save / save-as / reload)', () => {
     const user = userEvent.setup()
     mount()
     await openDoc()
-    await storeAct(() => useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }))
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true),
+    )
 
     await user.click(screen.getByTestId('external-ignore-btn'))
     await flush()
-    expect(useUIStore.getState().externalChange).toBeNull()
+    expect(useUIStore.getState().externalChanges).toEqual({})
   })
 
   it('routes the first Save of a new document through Save As', async () => {
@@ -1102,10 +1108,12 @@ describe('EditorPane — title editing & breadcrumb & external dialog', () => {
   it('dismisses the external-change dialog when closed via onOpenChange', async () => {
     mount()
     await openDoc()
-    await storeAct(() => useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }))
-    // Escape fires the Dialog's onOpenChange(false), which clears the external change.
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, true),
+    )
+    // Escape fires the Dialog's onOpenChange(false), which clears this document's entry.
     fireEvent.keyDown(document, { key: 'Escape' })
-    await waitFor(() => expect(useUIStore.getState().externalChange).toBeNull())
+    await waitFor(() => expect(useUIStore.getState().externalChanges).toEqual({}))
   })
 
   it('shows the not-found screen when the document is missing', async () => {
@@ -1115,39 +1123,27 @@ describe('EditorPane — title editing & breadcrumb & external dialog', () => {
     await waitFor(() => expect(screen.getByText(/not ?found/i)).toBeInTheDocument())
   })
 
-  it('registers the on-file-changed handler and sets the external change', async () => {
-    let cb: ((data: { id: string; filePath: string }) => void) | null = null
-    api.onFileChanged = vi.fn((handler) => {
-      cb = handler
-      return () => {}
-    }) as unknown as ApiShape['onFileChanged']
-    mount()
+  it('prompts on activation for a non-active document with a dirty draft', async () => {
+    const { container } = mount()
     await openDoc()
-    expect(cb).not.toBeNull()
-    // Simulate the main process reporting the file changed on disk.
-    act(() => cb!({ id: 'a', filePath: '/a.md' }))
-    expect(useUIStore.getState().externalChange).toEqual({ id: 'a', filePath: '/a.md' })
+    await setEditable(true)
+    await makeDirty(container)
+    // The event arrived while the doc was NOT active, so promptOnActive is false.
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, false),
+    )
+    await waitFor(() => expect(screen.getByTestId('external-reload-btn')).toBeInTheDocument())
+    expect(screen.getByText(/discard|丢弃/i)).toBeInTheDocument()
   })
 
-  it("ignores on-file-changed events for a document that isn't currently active", async () => {
-    // The main-process watcher reports every changed file in an opened folder,
-    // not just the one the renderer is looking at. The pane must only flag the
-    // change for the active document; other ids must be dropped so the user
-    // never gets a "file changed on disk" dialog for the wrong file.
-    let cb: ((data: { id: string; filePath: string }) => void) | null = null
-    api.onFileChanged = vi.fn((handler) => {
-      cb = handler
-      return () => {}
-    }) as unknown as ApiShape['onFileChanged']
+  it('does not prompt for a clean non-active document whose disk bytes already adopted', async () => {
     mount()
-    await openDoc() // active = 'a'
-    expect(cb).not.toBeNull()
-    // A change to a different document id should be silently ignored.
-    act(() => cb!({ id: 'other-doc', filePath: '/other.md' }))
-    expect(useUIStore.getState().externalChange).toBeNull()
-    // The active-document branch still works after a non-matching event.
-    act(() => cb!({ id: 'a', filePath: '/a.md' }))
-    expect(useUIStore.getState().externalChange).toEqual({ id: 'a', filePath: '/a.md' })
+    await openDoc()
+    await storeAct(() =>
+      useUIStore.getState().setExternalChange({ id: 'a', filePath: '/a.md' }, false),
+    )
+    await flush()
+    expect(screen.queryByTestId('external-reload-btn')).not.toBeInTheDocument()
   })
 })
 
